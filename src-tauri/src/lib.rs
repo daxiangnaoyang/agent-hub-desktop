@@ -17,8 +17,6 @@ use tokio::{
 };
 use uuid::Uuid;
 
-const DEFAULT_WORKSPACE: &str = "/Users/dx/Hermes-agent";
-
 #[derive(Clone)]
 struct AppState {
     db_path: PathBuf,
@@ -84,6 +82,7 @@ struct Dashboard {
     workstreams: Vec<Workstream>,
     tasks: Vec<Task>,
     events: Vec<RunEvent>,
+    default_workspace: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -177,19 +176,44 @@ fn now() -> String {
     Utc::now().to_rfc3339()
 }
 
-fn resolve_binary(agent: &str) -> Option<PathBuf> {
-    let candidates: &[&str] = match agent {
-        "codex" => &["/Users/dx/.local/bin/codex", "/opt/homebrew/bin/codex"],
-        "claude" => &[
-            "/Users/dx/.npm-global/bin/claude",
-            "/Users/dx/.local/bin/claude",
-        ],
-        "hermes" => &["/Users/dx/.local/bin/hermes", "/opt/homebrew/bin/hermes"],
-        _ => &[],
-    };
-    candidates
-        .iter()
+fn user_home() -> Result<PathBuf, String> {
+    std::env::var_os("HOME")
+        .filter(|value| !value.is_empty())
         .map(PathBuf::from)
+        .ok_or_else(|| "无法确定当前用户主目录，请检查 HOME 环境变量".to_string())
+}
+
+fn default_workspace(home: &Path) -> PathBuf {
+    let hermes_workspace = home.join("Hermes-agent");
+    if hermes_workspace.is_dir() {
+        hermes_workspace
+    } else {
+        home.to_path_buf()
+    }
+}
+
+fn resolve_binary(agent: &str) -> Option<PathBuf> {
+    let binary_name = match agent {
+        "codex" => "codex",
+        "claude" => "claude",
+        "hermes" => "hermes",
+        _ => return None,
+    };
+    let mut directories = Vec::new();
+    if let Ok(home) = user_home() {
+        directories.push(home.join(".local/bin"));
+        directories.push(home.join(".npm-global/bin"));
+        directories.push(home.join(".cargo/bin"));
+    }
+    if let Some(path) = std::env::var_os("PATH") {
+        directories.extend(std::env::split_paths(&path));
+    }
+    directories.push(PathBuf::from("/opt/homebrew/bin"));
+    directories.push(PathBuf::from("/usr/local/bin"));
+    directories.push(PathBuf::from("/usr/bin"));
+    directories
+        .into_iter()
+        .map(|directory| directory.join(binary_name))
         .find(|path| path.is_file())
 }
 
@@ -319,6 +343,9 @@ async fn get_dashboard(state: State<'_, AppState>) -> Result<Dashboard, String> 
         workstreams: read_workstreams(&conn)?,
         tasks: read_tasks(&conn, None)?,
         events: read_events(&conn)?,
+        default_workspace: default_workspace(&user_home()?)
+            .to_string_lossy()
+            .to_string(),
     })
 }
 
@@ -344,17 +371,26 @@ fn copy_text(text: String) -> Result<(), String> {
     Ok(())
 }
 
-fn validate_workspace(raw: Option<String>) -> Result<String, String> {
+fn validate_workspace_with_home(raw: Option<String>, home: &Path) -> Result<String, String> {
+    let fallback = default_workspace(home);
     let value = raw
         .filter(|value| !value.trim().is_empty())
-        .unwrap_or_else(|| DEFAULT_WORKSPACE.to_string());
-    let path = PathBuf::from(&value);
+        .unwrap_or_else(|| fallback.to_string_lossy().to_string());
+    let trimmed = value.trim();
+    let path = if trimmed == "~" {
+        home.to_path_buf()
+    } else if let Some(relative) = trimmed.strip_prefix("~/") {
+        home.join(relative)
+    } else {
+        PathBuf::from(trimmed)
+    };
     if !path.is_absolute() || !path.exists() || !path.is_dir() {
-        return Err("工作目录必须是已存在的绝对目录".to_string());
+        return Err("工作目录必须是当前用户主目录下已存在的文件夹，可使用 ~/…".to_string());
     }
     let canonical = path.canonicalize().map_err(|e| e.to_string())?;
-    if !canonical.starts_with("/Users/dx") {
-        return Err("1.0 仅允许使用 /Users/dx 下的工作目录".to_string());
+    let canonical_home = home.canonicalize().map_err(|e| e.to_string())?;
+    if !canonical.starts_with(&canonical_home) {
+        return Err("1.0 仅允许使用当前用户主目录下的工作目录".to_string());
     }
     Ok(canonical.to_string_lossy().to_string())
 }
@@ -408,11 +444,19 @@ fn create_workstream_in_db(
     db_path: &Path,
     input: CreateWorkstreamInput,
 ) -> Result<Workstream, String> {
+    create_workstream_in_db_with_home(db_path, input, &user_home()?)
+}
+
+fn create_workstream_in_db_with_home(
+    db_path: &Path,
+    input: CreateWorkstreamInput,
+    home: &Path,
+) -> Result<Workstream, String> {
     let objective = input.objective.trim();
     if objective.len() < 4 {
         return Err("任务目标至少需要 4 个字符".to_string());
     }
-    let cwd = validate_workspace(input.cwd)?;
+    let cwd = validate_workspace_with_home(input.cwd, home)?;
     let conn = open_db(db_path)?;
     let workstream = Workstream {
         id: Uuid::new_v4().to_string(),
@@ -1173,13 +1217,16 @@ mod tests {
     #[test]
     fn creates_persisted_four_stage_workstream() {
         let path = std::env::temp_dir().join(format!("agenthub-{}.sqlite3", Uuid::new_v4()));
+        let workspace = std::env::temp_dir().join(format!("agenthub-workspace-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&workspace).expect("workspace should initialize");
         init_db(&path).expect("schema should initialize");
-        let workstream = create_workstream_in_db(
+        let workstream = create_workstream_in_db_with_home(
             &path,
             CreateWorkstreamInput {
                 objective: "完成一个真实的协作任务".to_string(),
-                cwd: Some(DEFAULT_WORKSPACE.to_string()),
+                cwd: Some("~".to_string()),
             },
+            &workspace,
         )
         .expect("workstream should be created");
         let conn = open_db(&path).expect("db should open");
@@ -1190,18 +1237,22 @@ mod tests {
         assert_eq!(tasks[2].dependencies.len(), 2);
         assert_eq!(tasks[3].agent, "codex");
         let _ = std::fs::remove_file(path);
+        let _ = std::fs::remove_dir_all(workspace);
     }
 
     #[test]
     fn injects_user_guidance_into_task_packet() {
         let path = std::env::temp_dir().join(format!("agenthub-{}.sqlite3", Uuid::new_v4()));
+        let workspace = std::env::temp_dir().join(format!("agenthub-workspace-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&workspace).expect("workspace should initialize");
         init_db(&path).expect("schema should initialize");
-        let workstream = create_workstream_in_db(
+        let workstream = create_workstream_in_db_with_home(
             &path,
             CreateWorkstreamInput {
                 objective: "设计交互工作台".to_string(),
-                cwd: Some(DEFAULT_WORKSPACE.to_string()),
+                cwd: Some("~".to_string()),
             },
+            &workspace,
         )
         .expect("workstream should be created");
         let conn = open_db(&path).expect("db should open");
@@ -1225,5 +1276,21 @@ mod tests {
         assert!(packet.contains("大象"));
         assert!(packet.contains("把实时对话放在中间"));
         let _ = std::fs::remove_file(path);
+        let _ = std::fs::remove_dir_all(workspace);
+    }
+
+    #[test]
+    fn rejects_workspace_outside_current_home() {
+        let home = std::env::temp_dir().join(format!("agenthub-home-{}", Uuid::new_v4()));
+        let outside = std::env::temp_dir().join(format!("agenthub-outside-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&home).expect("home should initialize");
+        std::fs::create_dir_all(&outside).expect("outside workspace should initialize");
+
+        let result =
+            validate_workspace_with_home(Some(outside.to_string_lossy().to_string()), &home);
+
+        assert!(result.is_err());
+        let _ = std::fs::remove_dir_all(home);
+        let _ = std::fs::remove_dir_all(outside);
     }
 }

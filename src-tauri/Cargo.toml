@@ -4,6 +4,9 @@ version = "1.0.0"
 description = "Codex、Hermes 与 Claude Code 的本地桌面协作中枢"
 authors = ["大象AI共学"]
 edition = "2021"
+license-file = "../LICENSE"
+repository = "https://github.com/daxiangnaoyang/agent-hub-desktop"
+homepage = "https://github.com/daxiangnaoyang/agent-hub-desktop"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 

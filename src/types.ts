@@ -61,4 +61,5 @@ export interface Dashboard {
   workstreams: Workstream[];
   tasks: Task[];
   events: RunEvent[];
+  defaultWorkspace: string;
 }

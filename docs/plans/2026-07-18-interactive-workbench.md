@@ -62,7 +62,7 @@
 **Files:**
 - Modify: `README.md`
 - Modify: `src-tauri/tauri.conf.json`
-- Modify: `/Users/dx/Hermes-agent/02-系统架构/AgentHub-Desktop-1.0实施记录-20260718.md`
+- Update the local Obsidian implementation record (outside this public repository).
 
 **Steps:**
 1. 运行 `cargo fmt --check`、`cargo test`、`cargo clippy --all-targets -- -D warnings`。

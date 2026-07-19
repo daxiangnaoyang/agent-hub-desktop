@@ -2,6 +2,19 @@
   "name": "agent-hub-desktop",
   "private": true,
   "version": "1.0.0",
+  "description": "Codex、Hermes 与 Claude Code 的本地桌面协作中枢",
+  "license": "SEE LICENSE IN LICENSE",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/daxiangnaoyang/agent-hub-desktop.git"
+  },
+  "homepage": "https://github.com/daxiangnaoyang/agent-hub-desktop#readme",
+  "bugs": {
+    "url": "https://github.com/daxiangnaoyang/agent-hub-desktop/issues"
+  },
+  "engines": {
+    "node": ">=20"
+  },
   "type": "module",
   "scripts": {
     "dev": "vite",

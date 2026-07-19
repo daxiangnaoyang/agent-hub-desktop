@@ -18,7 +18,7 @@ import type {
 } from "./types";
 import "./App.css";
 
-const DEFAULT_CWD = "/Users/dx/Hermes-agent";
+const DEFAULT_CWD = "~/Hermes-agent";
 
 const agentMeta: Record<
   AgentId,
@@ -157,6 +157,7 @@ const emptyDashboard: Dashboard = {
   workstreams: [],
   tasks: [],
   events: [],
+  defaultWorkspace: DEFAULT_CWD,
 };
 
 const previewDashboard: Dashboard = {
@@ -164,6 +165,7 @@ const previewDashboard: Dashboard = {
   workstreams: [previewWorkstream],
   tasks: previewTasks,
   events: previewEvents,
+  defaultWorkspace: DEFAULT_CWD,
 };
 
 function isTauriRuntime() {
@@ -179,7 +181,7 @@ function formatTime(value?: string) {
 }
 
 function shortPath(path: string) {
-  return path.replace("/Users/dx/", "~/");
+  return path.replace(/^\/Users\/[^/]+(?=\/|$)/, "~");
 }
 
 function statusLabel(status: Task["status"]) {
@@ -210,7 +212,7 @@ function eventLabel(kind: string) {
 
 function extractPaths(value?: string) {
   if (!value) return [];
-  const matches = value.match(/\/Users\/dx\/[^\s`"'，。；：）】]+/g) ?? [];
+  const matches = value.match(/\/Users\/[^/\s]+\/[^\s`"'，。；：）】]+/g) ?? [];
   return [...new Set(matches)].slice(0, 5);
 }
 
@@ -365,6 +367,9 @@ function App() {
     try {
       const next = await invoke<Dashboard>("get_dashboard");
       setDashboard(next);
+      setCwd((current) =>
+        current === DEFAULT_CWD ? next.defaultWorkspace : current,
+      );
       setSelectedId((current) => current ?? next.workstreams[0]?.id);
       setError(undefined);
     } catch (reason) {
