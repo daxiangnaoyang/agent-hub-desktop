@@ -230,6 +230,7 @@ function Icon({
     | "send"
     | "file"
     | "terminal"
+    | "copy"
     | "close";
   size?: number;
 }) {
@@ -282,6 +283,12 @@ function Icon({
         <path d="M12 19h8" />
       </>
     ),
+    copy: (
+      <>
+        <rect width="13" height="13" x="8" y="8" rx="2" />
+        <path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3" />
+      </>
+    ),
     close: (
       <>
         <path d="M6 6l12 12" />
@@ -327,7 +334,11 @@ function App() {
   const [busyTask, setBusyTask] = useState<string>();
   const [message, setMessage] = useState("");
   const [error, setError] = useState<string>();
+  const [showJumpLatest, setShowJumpLatest] = useState(false);
+  const [copiedId, setCopiedId] = useState<string>();
+  const conversationRef = useRef<HTMLElement>(null);
   const conversationEndRef = useRef<HTMLDivElement>(null);
+  const followLatestRef = useRef(true);
 
   const refresh = useCallback(async () => {
     if (!isTauriRuntime()) {
@@ -413,9 +424,39 @@ function App() {
     }
   }, [selectedTaskId, taskMap, tasks]);
 
+  const scrollToLatest = useCallback((behavior: ScrollBehavior = "smooth") => {
+    followLatestRef.current = true;
+    setShowJumpLatest(false);
+    const element = conversationRef.current;
+    element?.scrollTo({ top: element.scrollHeight, behavior });
+  }, []);
+
   useEffect(() => {
-    conversationEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [conversation.length, selectedId]);
+    followLatestRef.current = true;
+    window.requestAnimationFrame(() => scrollToLatest("auto"));
+  }, [selectedId, scrollToLatest]);
+
+  useEffect(() => {
+    if (followLatestRef.current) {
+      window.requestAnimationFrame(() => scrollToLatest("smooth"));
+    }
+  }, [conversation.length, scrollToLatest]);
+
+  useEffect(() => {
+    const root = conversationRef.current;
+    const target = conversationEndRef.current;
+    if (!root || !target) return;
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        const isAtBottom = entry.isIntersecting;
+        followLatestRef.current = isAtBottom;
+        setShowJumpLatest(!isAtBottom);
+      },
+      { root, threshold: 0.8 },
+    );
+    observer.observe(target);
+    return () => observer.disconnect();
+  }, [selectedId, conversation.length]);
 
   const progress = tasks.length
     ? Math.round(
@@ -514,6 +555,41 @@ function App() {
       setError(String(reason));
     } finally {
       setBusyTask(undefined);
+    }
+  }
+
+  async function copyText(value: string, id: string) {
+    try {
+      let copied = false;
+      if (isTauriRuntime()) {
+        await invoke("copy_text", { text: value });
+        copied = true;
+      } else if (navigator.clipboard?.writeText) {
+        try {
+          await navigator.clipboard.writeText(value);
+          copied = true;
+        } catch {
+          copied = false;
+        }
+      }
+      if (!copied) {
+        const textarea = document.createElement("textarea");
+        textarea.value = value;
+        textarea.style.position = "fixed";
+        textarea.style.opacity = "0";
+        document.body.appendChild(textarea);
+        textarea.select();
+        copied = document.execCommand("copy");
+        textarea.remove();
+      }
+      if (!copied) throw new Error("系统剪贴板拒绝了复制请求");
+      setCopiedId(id);
+      window.setTimeout(
+        () => setCopiedId((current) => (current === id ? undefined : current)),
+        1600,
+      );
+    } catch (reason) {
+      setError(`复制失败：${String(reason)}`);
     }
   }
 
@@ -691,8 +767,40 @@ function App() {
               })}
             </section>
 
-            <section className="conversation">
-              <div className="conversation-inner">
+            <div className="conversation-shell">
+              <section
+                className="conversation"
+                ref={conversationRef}
+                tabIndex={0}
+                aria-label="历史对话"
+                onMouseDown={(event) => {
+                  const target = event.target as HTMLElement;
+                  if (!target.closest("button, textarea, input")) {
+                    event.currentTarget.focus({ preventScroll: true });
+                  }
+                }}
+                onKeyDown={(event) => {
+                  if (["PageUp", "Home", "ArrowUp"].includes(event.key)) {
+                    followLatestRef.current = false;
+                    setShowJumpLatest(true);
+                  }
+                  if (event.key === "End") {
+                    event.preventDefault();
+                    scrollToLatest("smooth");
+                  }
+                }}
+                onScroll={(event) => {
+                  const element = event.currentTarget;
+                  const distance =
+                    element.scrollHeight -
+                    element.scrollTop -
+                    element.clientHeight;
+                  const isNearBottom = distance < 96;
+                  followLatestRef.current = isNearBottom;
+                  setShowJumpLatest(!isNearBottom);
+                }}
+              >
+                <div className="conversation-inner">
                 <div className="date-divider">
                   <span>任务开始 · {formatTime(selected.createdAt)}</span>
                 </div>
@@ -702,6 +810,19 @@ function App() {
                     <div className="message-meta">
                       <strong>大象</strong>
                       <time>{formatTime(selected.createdAt)}</time>
+                      <button
+                        className="copy-message"
+                        tabIndex={-1}
+                        onClick={() =>
+                          copyText(selected.objective, `objective-${selected.id}`)
+                        }
+                        title="复制消息"
+                      >
+                        <Icon name="copy" size={12} />
+                        {copiedId === `objective-${selected.id}` && (
+                          <span>已复制</span>
+                        )}
+                      </button>
                     </div>
                     <div className="message-bubble user-bubble">
                       {selected.objective}
@@ -746,6 +867,16 @@ function App() {
                           </strong>
                           <span>{task?.title}</span>
                           <time>{formatTime(event.createdAt)}</time>
+                          <button
+                            className="copy-message"
+                            tabIndex={-1}
+                            onClick={() => copyText(event.message, event.id)}
+                            title="复制消息"
+                            aria-label="复制消息"
+                          >
+                            <Icon name="copy" size={12} />
+                            {copiedId === event.id && <span>已复制</span>}
+                          </button>
                         </div>
                         {isProgress ? (
                           <div className="progress-message">
@@ -792,9 +923,19 @@ function App() {
                     正在处理
                   </div>
                 )}
-                <div ref={conversationEndRef} />
-              </div>
-            </section>
+                <div className="conversation-end" ref={conversationEndRef} />
+                </div>
+              </section>
+              {(showJumpLatest || conversation.length > 8) && (
+                <button
+                  className="jump-latest"
+                  onClick={() => scrollToLatest("smooth")}
+                >
+                  回到最新
+                  <span>↓</span>
+                </button>
+              )}
+            </div>
 
             <footer className="chat-composer">
               <div className="composer-targets">

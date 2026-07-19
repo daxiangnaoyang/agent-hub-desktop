@@ -569,10 +569,43 @@ input:focus-visible {
   animation: pulse 1.2s infinite;
 }
 
-.conversation {
+.conversation-shell {
   flex: 1;
   min-height: 0;
+  position: relative;
+}
+
+.conversation {
+  width: 100%;
+  height: 100%;
   overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+}
+
+.conversation:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 1px rgba(241, 138, 67, 0.16);
+}
+
+.conversation::-webkit-scrollbar {
+  width: 9px;
+}
+
+.conversation::-webkit-scrollbar-track {
+  background: rgba(255, 255, 255, 0.015);
+}
+
+.conversation::-webkit-scrollbar-thumb {
+  border: 2px solid transparent;
+  border-radius: 999px;
+  background: #3c393f;
+  background-clip: padding-box;
+}
+
+.conversation::-webkit-scrollbar-thumb:hover {
+  background: #565159;
+  background-clip: padding-box;
 }
 
 .conversation-inner {
@@ -580,6 +613,11 @@ input:focus-visible {
   min-height: 100%;
   margin: 0 auto;
   padding: 25px 0 28px;
+}
+
+.conversation-end {
+  width: 100%;
+  height: 1px;
 }
 
 .date-divider {
@@ -678,6 +716,9 @@ input:focus-visible {
   line-height: 1.72;
   white-space: pre-wrap;
   word-break: break-word;
+  cursor: text;
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 .message-bubble.user-bubble {
@@ -699,6 +740,8 @@ input:focus-visible {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 8.5px;
   line-height: 1.55;
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 .progress-message svg {
@@ -752,6 +795,8 @@ input:focus-visible {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 .system-event time {
@@ -786,6 +831,64 @@ input:focus-visible {
 
 .typing-row > span i:nth-child(3) {
   animation-delay: 0.3s;
+}
+
+.copy-message {
+  min-width: 22px;
+  height: 20px;
+  padding: 0 5px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #5f5b62;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  opacity: 0.42;
+  cursor: pointer;
+  transition: 120ms ease;
+}
+
+.message-row:hover .copy-message,
+.copy-message:focus-visible,
+.copy-message:has(span) {
+  opacity: 1;
+}
+
+.copy-message:hover {
+  background: rgba(255, 255, 255, 0.055);
+  color: #aaa6ad;
+}
+
+.copy-message span {
+  color: #62b99a;
+  font-size: 7px;
+  white-space: nowrap;
+}
+
+.jump-latest {
+  position: absolute;
+  z-index: 4;
+  right: 18px;
+  bottom: 14px;
+  height: 30px;
+  padding: 0 11px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  background: #27272a;
+  color: #aaa6ad;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.3);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 8px;
+  cursor: pointer;
+}
+
+.jump-latest:hover {
+  border-color: rgba(241, 138, 67, 0.32);
+  color: #e3b08d;
 }
 
 .chat-composer {
@@ -1051,6 +1154,8 @@ input:focus-visible {
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 4;
   white-space: pre-wrap;
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 .path-list {

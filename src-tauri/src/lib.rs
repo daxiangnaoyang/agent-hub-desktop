@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
     collections::HashMap,
+    io::Write,
     path::{Path, PathBuf},
     process::Stdio,
     sync::Arc,
@@ -319,6 +320,28 @@ async fn get_dashboard(state: State<'_, AppState>) -> Result<Dashboard, String> 
         tasks: read_tasks(&conn, None)?,
         events: read_events(&conn)?,
     })
+}
+
+#[tauri::command]
+fn copy_text(text: String) -> Result<(), String> {
+    if text.chars().count() > 100_000 {
+        return Err("复制内容不能超过 100000 个字符".to_string());
+    }
+    let mut child = std::process::Command::new("/usr/bin/pbcopy")
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    child
+        .stdin
+        .take()
+        .ok_or_else(|| "无法连接系统剪贴板".to_string())?
+        .write_all(text.as_bytes())
+        .map_err(|e| e.to_string())?;
+    let status = child.wait().map_err(|e| e.to_string())?;
+    if !status.success() {
+        return Err("系统剪贴板写入失败".to_string());
+    }
+    Ok(())
 }
 
 fn validate_workspace(raw: Option<String>) -> Result<String, String> {
@@ -1094,6 +1117,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             get_dashboard,
+            copy_text,
             create_workstream,
             start_task,
             send_message,
