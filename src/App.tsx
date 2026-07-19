@@ -340,6 +340,20 @@ function App() {
   const conversationEndRef = useRef<HTMLDivElement>(null);
   const followLatestRef = useRef(true);
 
+  useEffect(() => {
+    const resetViewport = () => {
+      window.scrollTo({ top: 0, left: 0, behavior: "auto" });
+      document.documentElement.scrollTop = 0;
+      document.documentElement.scrollLeft = 0;
+      document.body.scrollTop = 0;
+      document.body.scrollLeft = 0;
+    };
+
+    resetViewport();
+    window.addEventListener("resize", resetViewport);
+    return () => window.removeEventListener("resize", resetViewport);
+  }, []);
+
   const refresh = useCallback(async () => {
     if (!isTauriRuntime()) {
       setDashboard(previewDashboard);
