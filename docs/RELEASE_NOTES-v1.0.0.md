@@ -26,4 +26,4 @@
 - 权限限制目前主要依赖工作目录护栏、显式启动和任务提示，不是进程外沙箱。
 - 不会自动执行真实 Agent 任务；每个阶段需要用户操作。
 
-完整安装方法见 [docs/INSTALLATION.md](INSTALLATION.md)，已知限制和安全边界见主 README 与 `SECURITY.md`。
+完整安装方法见 [安装指南](https://github.com/daxiangnaoyang/agent-hub-desktop/blob/v1.0.0/docs/INSTALLATION.md)，已知限制和安全边界见 [README](https://github.com/daxiangnaoyang/agent-hub-desktop/blob/v1.0.0/README.md) 与 [SECURITY.md](https://github.com/daxiangnaoyang/agent-hub-desktop/blob/v1.0.0/SECURITY.md)。
