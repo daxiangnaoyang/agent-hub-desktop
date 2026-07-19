@@ -12,7 +12,7 @@
   "app": {
     "windows": [
       {
-        "title": "AgentHub Desktop · 大象的 AI 中枢",
+        "title": "象枢 · 实时 AI 协作工作台",
         "width": 1440,
         "height": 900,
         "minWidth": 1120,

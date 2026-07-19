@@ -92,6 +92,14 @@ struct CreateWorkstreamInput {
     cwd: Option<String>,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SendMessageInput {
+    workstream_id: String,
+    task_id: String,
+    content: String,
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct StartRunResult {
@@ -468,14 +476,60 @@ fn build_task_packet(conn: &Connection, task: &Task) -> Result<(String, String),
             dep.2.unwrap_or_else(|| "无文本结果".to_string())
         ));
     }
+    let mut conversation_stmt = conn
+        .prepare(
+            "SELECT kind, message FROM (
+               SELECT rowid, kind, message
+               FROM events
+               WHERE task_id = ?1
+                 AND kind IN ('user.message', 'assistant.message', 'progress.command',
+                              'progress.file', 'progress.tool', 'progress.reasoning')
+               ORDER BY rowid DESC
+               LIMIT 40
+             )
+             ORDER BY rowid ASC",
+        )
+        .map_err(|e| e.to_string())?;
+    let conversation_rows = conversation_stmt
+        .query_map([&task.id], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
+        .map_err(|e| e.to_string())?;
+    let mut conversation = conversation_rows
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .map(|(kind, message)| {
+            let speaker = if kind == "user.message" {
+                "大象"
+            } else {
+                "当前 Agent"
+            };
+            format!("### {speaker}\n{message}")
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    if conversation.chars().count() > 24_000 {
+        let tail = conversation
+            .chars()
+            .rev()
+            .take(24_000)
+            .collect::<String>()
+            .chars()
+            .rev()
+            .collect::<String>();
+        conversation = format!("…较早的对话已省略\n{tail}");
+    }
     let prompt = format!(
         "你正在通过 AgentHub Desktop 执行一个结构化子任务。\n\n\
          # 总目标\n{}\n\n\
          # 当前子任务\n{}\n\n\
          # 工作目录\n{}\n\n\
          # 前置任务结果\n{}\n\n\
+         # 当前任务对话与人工补充\n{}\n\n\
          # 交付协议\n\
-         直接完成当前子任务。结束时必须包含：状态、结果摘要、产物绝对路径、验证证据、未解决项、建议下一步。\
+         结合大象的最新消息继续完成当前子任务。若最新消息修改了方向，以最新消息为准。\
+         执行过程中持续说明正在检查、修改或验证什么。结束时必须包含：状态、结果摘要、产物绝对路径、验证证据、未解决项、建议下一步。\
          不要对外发送、公开发布、删除文件、修改系统权限或输出任何凭据。",
         workstream.0,
         task.instruction,
@@ -484,7 +538,12 @@ fn build_task_packet(conn: &Connection, task: &Task) -> Result<(String, String),
             "无，独立开始。".to_string()
         } else {
             context.join("\n\n")
-        }
+        },
+        if conversation.is_empty() {
+            "暂无人工补充。".to_string()
+        } else {
+            conversation
+        },
     );
     Ok((prompt, workstream.1))
 }
@@ -535,44 +594,86 @@ fn emit_event(
     let _ = app.emit("run-event", event);
 }
 
-fn normalized_line(agent: &str, line: &str) -> Option<String> {
+fn normalized_line(agent: &str, line: &str) -> Option<(String, String)> {
     if line.trim().is_empty() {
         return None;
     }
     let Ok(value) = serde_json::from_str::<Value>(line) else {
-        return Some(line.to_string());
+        return Some(("assistant.message".to_string(), line.to_string()));
     };
     match agent {
         "codex" => {
             let event_type = value.get("type").and_then(Value::as_str).unwrap_or("");
             if event_type == "thread.started" {
-                return Some("Codex 会话已建立".to_string());
+                return Some((
+                    "progress.reasoning".to_string(),
+                    "Codex 会话已建立".to_string(),
+                ));
             }
             if event_type == "turn.started" {
-                return Some("Codex 开始处理".to_string());
+                return Some((
+                    "progress.reasoning".to_string(),
+                    "Codex 开始处理".to_string(),
+                ));
+            }
+            let item_type = value
+                .pointer("/item/type")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if item_type == "command_execution" {
+                let command = value
+                    .pointer("/item/command")
+                    .and_then(Value::as_str)
+                    .unwrap_or("正在执行命令");
+                return Some(("progress.command".to_string(), command.to_string()));
+            }
+            if item_type == "file_change" {
+                return Some((
+                    "progress.file".to_string(),
+                    "正在更新工作区文件".to_string(),
+                ));
+            }
+            if item_type == "mcp_tool_call" {
+                let tool = value
+                    .pointer("/item/tool")
+                    .or_else(|| value.pointer("/item/name"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("工具");
+                return Some(("progress.tool".to_string(), format!("正在调用 {tool}")));
             }
             if let Some(text) = value
                 .pointer("/item/text")
                 .or_else(|| value.pointer("/item/content/0/text"))
                 .and_then(Value::as_str)
             {
-                return Some(text.to_string());
+                let kind = if item_type == "reasoning" {
+                    "progress.reasoning"
+                } else {
+                    "assistant.message"
+                };
+                return Some((kind.to_string(), text.to_string()));
             }
             value
                 .get("message")
                 .and_then(Value::as_str)
-                .map(str::to_string)
+                .map(|message| ("assistant.message".to_string(), message.to_string()))
         }
         "claude" => {
             if let Some(result) = value.get("result").and_then(Value::as_str) {
-                return Some(result.to_string());
+                return Some(("assistant.message".to_string(), result.to_string()));
+            }
+            if let Some(tool) = value
+                .pointer("/message/content/0/name")
+                .and_then(Value::as_str)
+            {
+                return Some(("progress.tool".to_string(), format!("正在调用 {tool}")));
             }
             value
                 .pointer("/message/content/0/text")
                 .and_then(Value::as_str)
-                .map(str::to_string)
+                .map(|message| ("assistant.message".to_string(), message.to_string()))
         }
-        _ => Some(line.to_string()),
+        _ => Some(("assistant.message".to_string(), line.to_string())),
     }
 }
 
@@ -698,16 +799,18 @@ async fn execute_run(
     if let Some(stdout) = stdout {
         let mut lines = BufReader::new(stdout).lines();
         while let Ok(Some(line)) = lines.next_line().await {
-            if let Some(message) = normalized_line(&task.agent, &line) {
+            if let Some((kind, message)) = normalized_line(&task.agent, &line) {
                 if !message.trim().is_empty() {
-                    collected.push(message.clone());
+                    if kind == "assistant.message" {
+                        collected.push(message.clone());
+                    }
                     emit_event(
                         &app,
                         &db_path,
                         &task.id,
                         &run_id,
                         &task.agent,
-                        "assistant.message",
+                        &kind,
                         message,
                     );
                 }
@@ -717,11 +820,13 @@ async fn execute_run(
 
     let status = child.wait().await;
     running.lock().await.remove(&run_id);
-    let was_cancelled = open_db(&db_path)
-        .and_then(|conn| load_task(&conn, &task.id))
-        .map(|current| current.status == "cancelled")
+    let current_task = open_db(&db_path).and_then(|conn| load_task(&conn, &task.id));
+    let stale_or_cancelled = current_task
+        .map(|current| {
+            current.status == "cancelled" || current.run_id.as_deref() != Some(run_id.as_str())
+        })
         .unwrap_or(false);
-    if was_cancelled {
+    if stale_or_cancelled {
         return;
     }
 
@@ -820,6 +925,107 @@ async fn start_task(
     Ok(result)
 }
 
+async fn terminate_run_if_needed(
+    task: &Task,
+    running: &Arc<Mutex<HashMap<String, u32>>>,
+) -> Result<(), String> {
+    let Some(run_id) = task.run_id.as_ref() else {
+        return Ok(());
+    };
+    let pid = running.lock().await.get(run_id).copied();
+    if let Some(pid) = pid {
+        let status = Command::new("kill")
+            .arg("-TERM")
+            .arg(pid.to_string())
+            .status()
+            .await
+            .map_err(|e| e.to_string())?;
+        if !status.success() {
+            return Err("介入当前任务时终止旧轮次失败".to_string());
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn send_message(
+    input: SendMessageInput,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<StartRunResult, String> {
+    let content = input.content.trim();
+    if content.is_empty() {
+        return Err("消息不能为空".to_string());
+    }
+    if content.len() > 8_000 {
+        return Err("单条消息不能超过 8000 个字符".to_string());
+    }
+    let conn = open_db(&state.db_path)?;
+    let task = load_task(&conn, &input.task_id)?;
+    if task.workstream_id != input.workstream_id {
+        return Err("任务不属于当前工作流".to_string());
+    }
+    let run_id = Uuid::new_v4().to_string();
+    if task.status == "running" {
+        conn.execute(
+            "UPDATE tasks SET status='interrupted', run_id=?1 WHERE id=?2",
+            params![run_id, task.id],
+        )
+        .map_err(|e| e.to_string())?;
+        if let Err(error) = terminate_run_if_needed(&task, &state.running).await {
+            conn.execute(
+                "UPDATE tasks SET status='running', run_id=?1 WHERE id=?2",
+                params![task.run_id, task.id],
+            )
+            .map_err(|e| e.to_string())?;
+            return Err(error);
+        }
+    }
+
+    let user_event = RunEvent {
+        id: Uuid::new_v4().to_string(),
+        task_id: task.id.clone(),
+        run_id: run_id.clone(),
+        agent: task.agent.clone(),
+        kind: "user.message".to_string(),
+        message: content.to_string(),
+        created_at: now(),
+    };
+    insert_event(&state.db_path, &user_event)?;
+    let _ = app.emit("run-event", user_event);
+
+    let (prompt, cwd) = build_task_packet(&conn, &task)?;
+    conn.execute(
+        "UPDATE tasks
+         SET status='running', run_id=?1, output=NULL, error=NULL,
+             started_at=?2, completed_at=NULL
+         WHERE id=?3",
+        params![run_id, now(), task.id],
+    )
+    .map_err(|e| e.to_string())?;
+
+    if task.status == "running" {
+        emit_event(
+            &app,
+            &state.db_path,
+            &task.id,
+            &run_id,
+            &task.agent,
+            "run.intervened",
+            "已接收你的补充，正在携带当前上下文续跑",
+        );
+    }
+    let db_path = state.db_path.clone();
+    let running = state.running.clone();
+    let result = StartRunResult {
+        run_id: run_id.clone(),
+    };
+    tokio::spawn(execute_run(
+        app, db_path, running, task, run_id, prompt, cwd,
+    ));
+    Ok(result)
+}
+
 #[tauri::command]
 async fn cancel_run(
     task_id: String,
@@ -890,6 +1096,7 @@ pub fn run() {
             get_dashboard,
             create_workstream,
             start_task,
+            send_message,
             cancel_run,
             retry_task
         ])
@@ -933,7 +1140,10 @@ mod tests {
     #[test]
     fn extracts_codex_agent_message() {
         let line = r#"{"type":"item.completed","item":{"type":"agent_message","text":"完成了"}}"#;
-        assert_eq!(normalized_line("codex", line), Some("完成了".to_string()));
+        assert_eq!(
+            normalized_line("codex", line),
+            Some(("assistant.message".to_string(), "完成了".to_string()))
+        );
     }
 
     #[test]
@@ -955,6 +1165,41 @@ mod tests {
         assert_eq!(tasks[1].agent, "hermes");
         assert_eq!(tasks[2].dependencies.len(), 2);
         assert_eq!(tasks[3].agent, "codex");
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn injects_user_guidance_into_task_packet() {
+        let path = std::env::temp_dir().join(format!("agenthub-{}.sqlite3", Uuid::new_v4()));
+        init_db(&path).expect("schema should initialize");
+        let workstream = create_workstream_in_db(
+            &path,
+            CreateWorkstreamInput {
+                objective: "设计交互工作台".to_string(),
+                cwd: Some(DEFAULT_WORKSPACE.to_string()),
+            },
+        )
+        .expect("workstream should be created");
+        let conn = open_db(&path).expect("db should open");
+        let task = read_tasks(&conn, Some(&workstream.id))
+            .expect("tasks should load")
+            .remove(0);
+        insert_event(
+            &path,
+            &RunEvent {
+                id: Uuid::new_v4().to_string(),
+                task_id: task.id.clone(),
+                run_id: Uuid::new_v4().to_string(),
+                agent: task.agent.clone(),
+                kind: "user.message".to_string(),
+                message: "把实时对话放在中间".to_string(),
+                created_at: now(),
+            },
+        )
+        .expect("user event should persist");
+        let (packet, _) = build_task_packet(&conn, &task).expect("packet should build");
+        assert!(packet.contains("大象"));
+        assert!(packet.contains("把实时对话放在中间"));
         let _ = std::fs::remove_file(path);
     }
 }

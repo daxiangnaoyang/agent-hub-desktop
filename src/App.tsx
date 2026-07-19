@@ -1,4 +1,10 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type {
@@ -6,6 +12,7 @@ import type {
   AgentProbe,
   Dashboard,
   RunEvent,
+  SendMessageInput,
   Task,
   Workstream,
 } from "./types";
@@ -20,17 +27,17 @@ const agentMeta: Record<
   codex: {
     glyph: "C",
     short: "中枢",
-    description: "设计、拆解、路由与最终验收",
+    description: "设计、路由与最终验收",
   },
   hermes: {
     glyph: "H",
     short: "资料",
-    description: "事实检索、知识沉淀与自动化",
+    description: "事实、资产与知识沉淀",
   },
   claude: {
     glyph: "A",
     short: "执行",
-    description: "长文、代码与主体生产",
+    description: "代码、长文与主体生产",
   },
 };
 
@@ -39,7 +46,7 @@ const demoAgents: AgentProbe[] = [
     id: "codex",
     name: "Codex",
     role: "中枢 · 规划与验收",
-    color: "#ff9f43",
+    color: "#ff8a3d",
     online: true,
     version: "codex-cli · 已连接",
   },
@@ -47,7 +54,7 @@ const demoAgents: AgentProbe[] = [
     id: "hermes",
     name: "Hermes",
     role: "资料 · 沉淀与自动化",
-    color: "#35d0a0",
+    color: "#38c99a",
     online: true,
     version: "Hermes Agent · 已连接",
   },
@@ -55,9 +62,93 @@ const demoAgents: AgentProbe[] = [
     id: "claude",
     name: "Claude Code",
     role: "执行 · 长文与代码",
-    color: "#b395ff",
+    color: "#a889ff",
     online: true,
     version: "Claude Code · 已连接",
+  },
+];
+
+const previewWorkstream: Workstream = {
+  id: "preview-workstream",
+  objective: "把 AgentHub 改造成可实时参与的三 Agent 协作工作台",
+  cwd: DEFAULT_CWD,
+  status: "running",
+  createdAt: new Date().toISOString(),
+};
+
+const previewTasks: Task[] = [
+  {
+    id: "preview-1",
+    workstreamId: previewWorkstream.id,
+    title: "定义交互结构与验收标准",
+    instruction: "确定三栏结构、介入语义和实时反馈标准。",
+    agent: "codex",
+    status: "completed",
+    position: 0,
+    dependencies: [],
+    output: "已确定左任务、中对话、右产物的工作台结构。",
+  },
+  {
+    id: "preview-2",
+    workstreamId: previewWorkstream.id,
+    title: "整理现有资产与约束",
+    instruction: "核对 Obsidian、CLI 和当前实现边界。",
+    agent: "hermes",
+    status: "completed",
+    position: 1,
+    dependencies: [],
+    output: "已确认 Obsidian 为事实源，运行态保存在本地 SQLite。",
+  },
+  {
+    id: "preview-3",
+    workstreamId: previewWorkstream.id,
+    title: "实现实时协作工作台",
+    instruction: "完成 UI、消息协议与运行中介入。",
+    agent: "claude",
+    status: "running",
+    position: 2,
+    dependencies: ["preview-1", "preview-2"],
+  },
+  {
+    id: "preview-4",
+    workstreamId: previewWorkstream.id,
+    title: "终审、验收与收口",
+    instruction: "检查构建、交互和桌面运行结果。",
+    agent: "codex",
+    status: "ready",
+    position: 3,
+    dependencies: ["preview-3"],
+  },
+];
+
+const previewEvents: RunEvent[] = [
+  {
+    id: "event-1",
+    taskId: "preview-3",
+    runId: "preview-run",
+    agent: "claude",
+    kind: "progress.file",
+    message: "正在更新中间实时对话区和右侧产物面板",
+    createdAt: new Date(Date.now() - 18_000).toISOString(),
+  },
+  {
+    id: "event-2",
+    taskId: "preview-3",
+    runId: "preview-run",
+    agent: "claude",
+    kind: "assistant.message",
+    message:
+      "三栏布局已经建立。下一步会把你的补充消息写入当前任务上下文，并在运行中立即续跑。",
+    createdAt: new Date(Date.now() - 10_000).toISOString(),
+  },
+  {
+    id: "event-3",
+    taskId: "preview-3",
+    runId: "preview-run",
+    agent: "claude",
+    kind: "progress.command",
+    message: "npm run build",
+    createdAt: new Date(Date.now() - 4_000).toISOString(),
   },
 ];
 
@@ -68,20 +159,23 @@ const emptyDashboard: Dashboard = {
   events: [],
 };
 
+const previewDashboard: Dashboard = {
+  agents: demoAgents,
+  workstreams: [previewWorkstream],
+  tasks: previewTasks,
+  events: previewEvents,
+};
+
 function isTauriRuntime() {
   return "__TAURI_INTERNALS__" in window;
 }
 
 function formatTime(value?: string) {
   if (!value) return "—";
-  try {
-    return new Intl.DateTimeFormat("zh-CN", {
-      hour: "2-digit",
-      minute: "2-digit",
-    }).format(new Date(value));
-  } catch {
-    return "—";
-  }
+  return new Intl.DateTimeFormat("zh-CN", {
+    hour: "2-digit",
+    minute: "2-digit",
+  }).format(new Date(value));
 }
 
 function shortPath(path: string) {
@@ -100,6 +194,26 @@ function statusLabel(status: Task["status"]) {
   )[status];
 }
 
+function eventLabel(kind: string) {
+  if (kind === "progress.command") return "执行命令";
+  if (kind === "progress.file") return "修改文件";
+  if (kind === "progress.tool") return "调用工具";
+  if (kind === "progress.reasoning") return "处理进度";
+  if (kind === "run.started") return "开始执行";
+  if (kind === "run.completed") return "执行完成";
+  if (kind === "run.intervened") return "人工介入";
+  if (kind === "run.failed") return "执行失败";
+  if (kind === "run.cancelled") return "已停止";
+  if (kind === "run.stderr") return "运行日志";
+  return "实时回复";
+}
+
+function extractPaths(value?: string) {
+  if (!value) return [];
+  const matches = value.match(/\/Users\/dx\/[^\s`"'，。；：）】]+/g) ?? [];
+  return [...new Set(matches)].slice(0, 5);
+}
+
 function Icon({
   name,
   size = 18,
@@ -112,9 +226,10 @@ function Icon({
     | "retry"
     | "folder"
     | "spark"
-    | "activity"
     | "check"
-    | "arrow"
+    | "send"
+    | "file"
+    | "terminal"
     | "close";
   size?: number;
 }) {
@@ -148,16 +263,23 @@ function Icon({
         <path d="m5 16-.7 2.3L2 19l2.3.7L5 22l.7-2.3L8 19l-2.3-.7Z" />
       </>
     ),
-    activity: (
+    check: <path d="m5 12 4 4L19 6" />,
+    send: (
       <>
-        <path d="M3 12h4l2-7 4 14 2-7h6" />
+        <path d="m22 2-7 20-4-9-9-4Z" />
+        <path d="M22 2 11 13" />
       </>
     ),
-    check: <path d="m5 12 4 4L19 6" />,
-    arrow: (
+    file: (
       <>
-        <path d="M5 12h14" />
-        <path d="m14 7 5 5-5 5" />
+        <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z" />
+        <path d="M14 2v6h6" />
+      </>
+    ),
+    terminal: (
+      <>
+        <path d="m4 17 6-5-6-5" />
+        <path d="M12 19h8" />
       </>
     ),
     close: (
@@ -193,19 +315,25 @@ function AgentMark({ agent, small = false }: { agent: AgentId; small?: boolean }
 }
 
 function App() {
-  const [dashboard, setDashboard] = useState<Dashboard>(emptyDashboard);
+  const [dashboard, setDashboard] = useState<Dashboard>(
+    isTauriRuntime() ? emptyDashboard : previewDashboard,
+  );
   const [selectedId, setSelectedId] = useState<string>();
+  const [selectedTaskId, setSelectedTaskId] = useState<string>();
   const [objective, setObjective] = useState("");
   const [cwd, setCwd] = useState(DEFAULT_CWD);
   const [composerOpen, setComposerOpen] = useState(false);
   const [loading, setLoading] = useState(true);
   const [busyTask, setBusyTask] = useState<string>();
-  const [detailTask, setDetailTask] = useState<Task>();
+  const [message, setMessage] = useState("");
   const [error, setError] = useState<string>();
+  const conversationEndRef = useRef<HTMLDivElement>(null);
 
   const refresh = useCallback(async () => {
     if (!isTauriRuntime()) {
-      setDashboard(emptyDashboard);
+      setDashboard(previewDashboard);
+      setSelectedId(previewWorkstream.id);
+      setSelectedTaskId("preview-3");
       setLoading(false);
       return;
     }
@@ -225,20 +353,21 @@ function App() {
     refresh();
     if (!isTauriRuntime()) return;
     let dispose: (() => void) | undefined;
-    listen<RunEvent>("run-event", () => refresh()).then((unlisten) => {
+    listen<RunEvent>("run-event", ({ payload }) => {
+      setDashboard((current) => {
+        if (current.events.some((event) => event.id === payload.id)) return current;
+        return { ...current, events: [payload, ...current.events].slice(0, 240) };
+      });
+      if (
+        ["run.completed", "run.failed", "run.cancelled"].includes(payload.kind)
+      ) {
+        window.setTimeout(refresh, 160);
+      }
+    }).then((unlisten) => {
       dispose = unlisten;
     });
     return () => dispose?.();
   }, [refresh]);
-
-  useEffect(() => {
-    if (
-      selectedId &&
-      !dashboard.workstreams.some((item) => item.id === selectedId)
-    ) {
-      setSelectedId(dashboard.workstreams[0]?.id);
-    }
-  }, [dashboard.workstreams, selectedId]);
 
   const selected = dashboard.workstreams.find((item) => item.id === selectedId);
   const tasks = useMemo(
@@ -252,13 +381,41 @@ function App() {
     () => new Map(tasks.map((task) => [task.id, task])),
     [tasks],
   );
-  const events = useMemo(
+  const selectedTask =
+    tasks.find((task) => task.id === selectedTaskId) ??
+    tasks.find((task) => task.status === "running") ??
+    tasks.find((task) => task.status === "ready") ??
+    tasks[tasks.length - 1];
+  const conversation = useMemo(
     () =>
       dashboard.events
         .filter((event) => taskMap.has(event.taskId))
-        .slice(0, 24),
+        .filter(
+          (event) =>
+            event.kind !== "run.stderr" ||
+            (!event.message.includes(" WARN ") &&
+              !event.message.startsWith("Reading additional input")),
+        )
+        .sort(
+          (a, b) =>
+            new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime(),
+        ),
     [dashboard.events, taskMap],
   );
+
+  useEffect(() => {
+    if (!selectedTaskId || !taskMap.has(selectedTaskId)) {
+      setSelectedTaskId(
+        tasks.find((task) => task.status === "running")?.id ??
+          tasks.find((task) => task.status === "ready")?.id ??
+          tasks[tasks.length - 1]?.id,
+      );
+    }
+  }, [selectedTaskId, taskMap, tasks]);
+
+  useEffect(() => {
+    conversationEndRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [conversation.length, selectedId]);
 
   const progress = tasks.length
     ? Math.round(
@@ -268,11 +425,17 @@ function App() {
       )
     : 0;
 
+  function dependenciesReady(task: Task) {
+    return task.dependencies.every(
+      (dependency) => taskMap.get(dependency)?.status === "completed",
+    );
+  }
+
   async function createWorkstream(event: React.FormEvent) {
     event.preventDefault();
     if (!objective.trim()) return;
     if (!isTauriRuntime()) {
-      setError("浏览器预览模式不能创建任务，请在 AgentHub 桌面应用中操作。");
+      setError("浏览器预览模式不能创建任务，请在桌面应用中操作。");
       return;
     }
     setLoading(true);
@@ -283,6 +446,7 @@ function App() {
       setObjective("");
       setComposerOpen(false);
       setSelectedId(workstream.id);
+      setSelectedTaskId(undefined);
       await refresh();
     } catch (reason) {
       setError(String(reason));
@@ -290,15 +454,10 @@ function App() {
     }
   }
 
-  function dependenciesReady(task: Task) {
-    return task.dependencies.every(
-      (dependency) => taskMap.get(dependency)?.status === "completed",
-    );
-  }
-
   async function runTask(task: Task) {
     if (!isTauriRuntime()) return;
     setBusyTask(task.id);
+    setSelectedTaskId(task.id);
     try {
       await invoke("start_task", { taskId: task.id });
       await refresh();
@@ -335,6 +494,36 @@ function App() {
     }
   }
 
+  async function sendMessage() {
+    if (!selected || !selectedTask || !message.trim()) return;
+    if (!isTauriRuntime()) {
+      setError("浏览器预览模式不会启动 Agent，请在桌面应用中发送。");
+      return;
+    }
+    const input: SendMessageInput = {
+      workstreamId: selected.id,
+      taskId: selectedTask.id,
+      content: message.trim(),
+    };
+    setBusyTask(selectedTask.id);
+    try {
+      await invoke("send_message", { input });
+      setMessage("");
+      await refresh();
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      setBusyTask(undefined);
+    }
+  }
+
+  const messageAction =
+    selectedTask?.status === "running"
+      ? "介入并续跑"
+      : selectedTask?.status === "completed"
+        ? "追问并重跑"
+        : "发送并启动";
+
   return (
     <div className="app-shell">
       <aside className="sidebar">
@@ -342,7 +531,7 @@ function App() {
           <div className="brand-seal">象</div>
           <div>
             <strong>象枢</strong>
-            <span>AGENTHUB 1.0</span>
+            <span>AGENTHUB · LIVE</span>
           </div>
         </div>
 
@@ -352,7 +541,7 @@ function App() {
         </button>
 
         <div className="section-label">
-          <span>工作流</span>
+          <span>任务</span>
           <span>{dashboard.workstreams.length}</span>
         </div>
         <nav className="workstream-list">
@@ -378,7 +567,10 @@ function App() {
                   className={`workstream-item ${
                     selectedId === item.id ? "is-active" : ""
                   }`}
-                  onClick={() => setSelectedId(item.id)}
+                  onClick={() => {
+                    setSelectedId(item.id);
+                    setSelectedTaskId(undefined);
+                  }}
                 >
                   <span
                     className={`workstream-state ${running ? "is-running" : ""}`}
@@ -386,7 +578,8 @@ function App() {
                   <span className="workstream-copy">
                     <strong>{item.objective}</strong>
                     <small>
-                      {done}/{itemTasks.length} 完成 · {formatTime(item.createdAt)}
+                      {running ? "处理中" : `${done}/${itemTasks.length} 完成`} ·{" "}
+                      {formatTime(item.createdAt)}
                     </small>
                   </span>
                 </button>
@@ -395,311 +588,390 @@ function App() {
           )}
         </nav>
 
-        <div className="brain-card">
-          <div className="brain-card-head">
-            <Icon name="spark" />
-            <strong>Obsidian 大脑</strong>
+        <section className="members-dock">
+          <div className="members-title">
+            <span>协作成员</span>
+            <small>
+              {dashboard.agents.filter((agent) => agent.online).length}/3 在线
+            </small>
           </div>
-          <p>长期事实源保持连接，运行日志只留在本地 SQLite。</p>
-          <span>
+          {dashboard.agents.map((agent) => {
+            const activeTask = tasks.find(
+              (task) => task.agent === agent.id && task.status === "running",
+            );
+            return (
+              <div className="member-row" key={agent.id}>
+                <AgentMark agent={agent.id} small />
+                <div>
+                  <strong>{agent.name}</strong>
+                  <span>{activeTask?.title ?? agentMeta[agent.id].description}</span>
+                </div>
+                <i className={agent.online ? "online" : "offline"} />
+              </div>
+            );
+          })}
+          <div className="brain-status">
+            <Icon name="spark" size={14} />
+            <span>Obsidian 大脑</span>
             <i />
-            {shortPath(DEFAULT_CWD)}
-          </span>
-        </div>
+          </div>
+        </section>
       </aside>
 
-      <main className="workspace">
+      <main className="conversation-workspace">
         <header className="topbar">
-          <div className="crumbs">
-            <span>控制台</span>
-            <b>/</b>
-            <strong>{selected ? "协作任务" : "总览"}</strong>
+          <div className="thread-title">
+            <span>象枢 / 协作任务</span>
+            <strong>{selected?.objective ?? "选择或创建一个任务"}</strong>
           </div>
           <div className="topbar-actions">
             {!isTauriRuntime() && <span className="preview-pill">界面预览</span>}
-            <button
-              className="icon-button"
-              aria-label="刷新"
-              onClick={refresh}
-            >
+            {selected && (
+              <span className="progress-pill">
+                <i style={{ width: `${progress}%` }} />
+                {progress}%
+              </span>
+            )}
+            <button className="icon-button" aria-label="刷新" onClick={refresh}>
               <Icon name="refresh" />
             </button>
             <div className="user-badge">大象</div>
           </div>
         </header>
 
-        <section className="content">
-          {error && (
-            <div className="error-banner">
-              <span>{error}</span>
-              <button onClick={() => setError(undefined)}>
-                <Icon name="close" size={16} />
-              </button>
-            </div>
-          )}
+        {error && (
+          <div className="error-banner">
+            <span>{error}</span>
+            <button onClick={() => setError(undefined)}>
+              <Icon name="close" size={16} />
+            </button>
+          </div>
+        )}
 
-          {!selected ? (
-            <div className="welcome-panel">
-              <div className="welcome-orbit">
-                <span className="orbit orbit-one" />
-                <span className="orbit orbit-two" />
-                <div className="welcome-core">象</div>
-                <AgentMark agent="codex" small />
-                <AgentMark agent="hermes" small />
-                <AgentMark agent="claude" small />
-              </div>
-              <p className="eyebrow">ONE PERSON · THREE AGENTS</p>
-              <h1>
-                一个目标，
-                <br />
-                三个 Agent 协同完成。
-              </h1>
-              <p className="welcome-description">
-                Codex 负责设计与验收，Hermes 整理事实与资产，
-                <br />
-                Claude Code 完成主体执行。交接由系统自动完成。
-              </p>
-              <button
-                className="primary-action"
-                onClick={() => setComposerOpen(true)}
-              >
-                <Icon name="spark" />
-                创建第一个协作任务
-                <Icon name="arrow" />
-              </button>
-              <div className="welcome-promises">
-                <span>
-                  <Icon name="check" size={15} /> 本地优先
-                </span>
-                <span>
-                  <Icon name="check" size={15} /> 显式启动
-                </span>
-                <span>
-                  <Icon name="check" size={15} /> 结果可追溯
-                </span>
-              </div>
-            </div>
-          ) : (
-            <>
-              <div className="workstream-header">
-                <div>
-                  <p className="eyebrow">CURRENT WORKSTREAM</p>
-                  <h1>{selected.objective}</h1>
-                  <div className="workspace-path">
-                    <Icon name="folder" size={15} />
-                    {shortPath(selected.cwd)}
-                  </div>
-                </div>
-                <div className="progress-ring" style={{ "--p": progress } as React.CSSProperties}>
-                  <div>
-                    <strong>{progress}%</strong>
-                    <span>总进度</span>
-                  </div>
-                </div>
-              </div>
+        {!selected ? (
+          <section className="welcome-panel">
+            <div className="welcome-core">象</div>
+            <p>ONE PERSON · THREE AGENTS</p>
+            <h1>和三个 Agent 一起把事情做完。</h1>
+            <span>
+              实时看过程、随时补充方向、直接检查产物，不再靠 handoff 文件交接。
+            </span>
+            <button
+              className="primary-action"
+              onClick={() => setComposerOpen(true)}
+            >
+              <Icon name="spark" />
+              创建协作任务
+            </button>
+          </section>
+        ) : (
+          <>
+            <section className="stage-strip">
+              {tasks.map((task, index) => {
+                const selectedStage = selectedTask?.id === task.id;
+                return (
+                  <button
+                    key={task.id}
+                    className={`stage-item status-${task.status} ${
+                      selectedStage ? "is-selected" : ""
+                    }`}
+                    onClick={() => setSelectedTaskId(task.id)}
+                  >
+                    <span className="stage-index">
+                      {String(index + 1).padStart(2, "0")}
+                    </span>
+                    <AgentMark agent={task.agent} small />
+                    <span className="stage-copy">
+                      <strong>{task.title}</strong>
+                      <small>{statusLabel(task.status)}</small>
+                    </span>
+                    {task.status === "running" && <i className="live-dot" />}
+                  </button>
+                );
+              })}
+            </section>
 
-              <section className="flow-section">
-                <div className="section-heading">
-                  <div>
-                    <p className="eyebrow">ORCHESTRATION FLOW</p>
-                    <h2>协作任务流</h2>
-                  </div>
-                  <span className="safe-pill">手动启动 · 不自动消耗 Token</span>
+            <section className="conversation">
+              <div className="conversation-inner">
+                <div className="date-divider">
+                  <span>任务开始 · {formatTime(selected.createdAt)}</span>
                 </div>
+                <article className="message-row is-user">
+                  <div className="message-avatar user">象</div>
+                  <div className="message-block">
+                    <div className="message-meta">
+                      <strong>大象</strong>
+                      <time>{formatTime(selected.createdAt)}</time>
+                    </div>
+                    <div className="message-bubble user-bubble">
+                      {selected.objective}
+                    </div>
+                  </div>
+                </article>
 
-                <div className="task-flow">
-                  {tasks.map((task, index) => {
-                    const ready = dependenciesReady(task);
-                    const canRun =
-                      ready &&
-                      ["ready", "failed", "cancelled"].includes(task.status);
+                {conversation.map((event) => {
+                  const task = taskMap.get(event.taskId);
+                  const isUser = event.kind === "user.message";
+                  const isProgress = event.kind.startsWith("progress.");
+                  const isSystem = event.kind.startsWith("run.");
+                  if (isSystem) {
                     return (
-                      <div className="task-step-wrap" key={task.id}>
-                        <article
-                          className={`task-card status-${task.status}`}
-                          onClick={() => setDetailTask(task)}
-                        >
-                          <div className="task-card-top">
-                            <span className="step-number">
-                              {String(index + 1).padStart(2, "0")}
-                            </span>
-                            <span className={`status-chip status-${task.status}`}>
-                              {task.status === "running" && <i />}
-                              {statusLabel(task.status)}
-                            </span>
-                          </div>
-                          <div className="task-agent">
-                            <AgentMark agent={task.agent} small />
+                      <div className="system-event" key={event.id}>
+                        <span className={event.kind}>{eventLabel(event.kind)}</span>
+                        <p>{event.message}</p>
+                        <time>{formatTime(event.createdAt)}</time>
+                      </div>
+                    );
+                  }
+                  return (
+                    <article
+                      className={`message-row ${isUser ? "is-user" : ""} ${
+                        isProgress ? "is-progress" : ""
+                      }`}
+                      key={event.id}
+                    >
+                      {isUser ? (
+                        <div className="message-avatar user">象</div>
+                      ) : (
+                        <AgentMark agent={event.agent} />
+                      )}
+                      <div className="message-block">
+                        <div className="message-meta">
+                          <strong>
+                            {isUser
+                              ? "大象"
+                              : dashboard.agents.find(
+                                  (agent) => agent.id === event.agent,
+                                )?.name}
+                          </strong>
+                          <span>{task?.title}</span>
+                          <time>{formatTime(event.createdAt)}</time>
+                        </div>
+                        {isProgress ? (
+                          <div className="progress-message">
+                            <Icon
+                              name={
+                                event.kind === "progress.command"
+                                  ? "terminal"
+                                  : event.kind === "progress.file"
+                                    ? "file"
+                                    : "spark"
+                              }
+                              size={15}
+                            />
                             <span>
-                              <strong>
-                                {
-                                  dashboard.agents.find(
-                                    (agent) => agent.id === task.agent,
-                                  )?.name
-                                }
-                              </strong>
-                              <small>{agentMeta[task.agent].short}</small>
+                              <small>{eventLabel(event.kind)}</small>
+                              {event.message}
                             </span>
                           </div>
-                          <h3>{task.title}</h3>
-                          <p>{task.instruction}</p>
-
-                          <div className="task-card-footer">
-                            {task.status === "running" ? (
-                              <button
-                                className="task-action danger"
-                                disabled={busyTask === task.id}
-                                onClick={(event) => {
-                                  event.stopPropagation();
-                                  cancelTask(task);
-                                }}
-                              >
-                                <Icon name="stop" size={15} />
-                                停止
-                              </button>
-                            ) : task.status === "completed" ? (
-                              <>
-                                <button
-                                  className="task-action ghost"
-                                  onClick={(event) => {
-                                    event.stopPropagation();
-                                    setDetailTask(task);
-                                  }}
-                                >
-                                  查看结果
-                                </button>
-                                <button
-                                  className="tiny-icon"
-                                  title="重新执行"
-                                  onClick={(event) => {
-                                    event.stopPropagation();
-                                    retryTask(task);
-                                  }}
-                                >
-                                  <Icon name="retry" size={15} />
-                                </button>
-                              </>
-                            ) : (
-                              <button
-                                className="task-action"
-                                disabled={!canRun || busyTask === task.id}
-                                onClick={(event) => {
-                                  event.stopPropagation();
-                                  runTask(task);
-                                }}
-                              >
-                                <Icon name="play" size={14} />
-                                {ready ? "启动任务" : "等待前置"}
-                              </button>
-                            )}
-                            <span className="task-time">
-                              {formatTime(task.completedAt ?? task.startedAt)}
-                            </span>
-                          </div>
-                        </article>
-                        {index < tasks.length - 1 && (
-                          <div className="flow-connector">
-                            <span />
-                            <Icon name="arrow" size={15} />
+                        ) : (
+                          <div
+                            className={`message-bubble ${
+                              isUser ? "user-bubble" : ""
+                            }`}
+                          >
+                            {event.message}
                           </div>
                         )}
                       </div>
-                    );
-                  })}
-                </div>
-              </section>
+                    </article>
+                  );
+                })}
 
-              <section className="activity-section">
-                <div className="section-heading compact">
-                  <div>
-                    <p className="eyebrow">LIVE ACTIVITY</p>
-                    <h2>执行动态</h2>
-                  </div>
-                  <button className="text-button" onClick={refresh}>
-                    刷新记录
-                  </button>
-                </div>
-                {events.length ? (
-                  <div className="event-list">
-                    {events.map((event) => (
-                      <div className="event-row" key={event.id}>
-                        <AgentMark agent={event.agent} small />
-                        <div className="event-copy">
-                          <div>
-                            <strong>{agentMeta[event.agent].short}</strong>
-                            <span>{event.kind}</span>
-                          </div>
-                          <p>{event.message}</p>
-                        </div>
-                        <time>{formatTime(event.createdAt)}</time>
-                      </div>
-                    ))}
-                  </div>
-                ) : (
-                  <div className="activity-empty">
-                    <Icon name="activity" />
-                    <span>启动一个就绪任务后，执行动态会显示在这里。</span>
+                {selectedTask?.status === "running" && (
+                  <div className="typing-row">
+                    <AgentMark agent={selectedTask.agent} small />
+                    <span>
+                      <i />
+                      <i />
+                      <i />
+                    </span>
+                    {dashboard.agents.find(
+                      (agent) => agent.id === selectedTask.agent,
+                    )?.name}{" "}
+                    正在处理
                   </div>
                 )}
-              </section>
-            </>
-          )}
-        </section>
+                <div ref={conversationEndRef} />
+              </div>
+            </section>
+
+            <footer className="chat-composer">
+              <div className="composer-targets">
+                <span>对话目标</span>
+                {tasks.map((task) => (
+                  <button
+                    key={task.id}
+                    className={selectedTask?.id === task.id ? "is-active" : ""}
+                    onClick={() => setSelectedTaskId(task.id)}
+                  >
+                    <AgentMark agent={task.agent} small />
+                    {agentMeta[task.agent].short}
+                    {task.status === "running" && <i />}
+                  </button>
+                ))}
+              </div>
+              <div className="composer-box">
+                <textarea
+                  value={message}
+                  onChange={(event) => setMessage(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter" && !event.shiftKey) {
+                      event.preventDefault();
+                      sendMessage();
+                    }
+                  }}
+                  placeholder={
+                    selectedTask?.status === "running"
+                      ? `补充方向、纠正理解或要求 ${agentMeta[selectedTask.agent].short} 立即调整……`
+                      : "输入消息，启动当前阶段或继续追问……"
+                  }
+                  rows={2}
+                />
+                <button
+                  className="send-button"
+                  onClick={sendMessage}
+                  disabled={
+                    !message.trim() ||
+                    !selectedTask ||
+                    !dependenciesReady(selectedTask) ||
+                    busyTask === selectedTask.id
+                  }
+                  title={messageAction}
+                >
+                  <Icon name="send" size={17} />
+                </button>
+              </div>
+              <div className="composer-foot">
+                <span>
+                  {selectedTask
+                    ? `${dashboard.agents.find((agent) => agent.id === selectedTask.agent)?.name} · ${messageAction}`
+                    : "请选择一个阶段"}
+                </span>
+                <small>Enter 发送 · Shift + Enter 换行</small>
+              </div>
+            </footer>
+          </>
+        )}
       </main>
 
-      <aside className="agent-panel">
-        <div className="agent-panel-head">
+      <aside className="artifact-panel">
+        <header className="artifact-head">
           <div>
-            <p className="eyebrow">AGENT LANES</p>
-            <h2>协作成员</h2>
+            <span>OUTPUTS</span>
+            <h2>产物</h2>
           </div>
-          <span className="online-count">
-            {dashboard.agents.filter((agent) => agent.online).length}/3 在线
-          </span>
-        </div>
+          <strong>{tasks.filter((task) => task.output).length}</strong>
+        </header>
 
-        <div className="agent-stack">
-          {dashboard.agents.map((agent) => {
-            const activeTask = tasks.find(
-              (task) => task.agent === agent.id && task.status === "running",
-            );
-            const completedCount = tasks.filter(
-              (task) => task.agent === agent.id && task.status === "completed",
-            ).length;
-            return (
-              <article
-                key={agent.id}
-                className={`agent-card ${activeTask ? "is-active" : ""}`}
-              >
-                <div className="agent-card-head">
-                  <AgentMark agent={agent.id} />
-                  <div className="agent-identity">
-                    <strong>{agent.name}</strong>
-                    <span>{agent.role}</span>
-                  </div>
-                  <i className={agent.online ? "online" : "offline"} />
-                </div>
-                <p>{agentMeta[agent.id].description}</p>
-                <div className="agent-now">
-                  <span>{activeTask ? "正在执行" : "当前状态"}</span>
-                  <strong>{activeTask?.title ?? (agent.online ? "待命" : "离线")}</strong>
-                </div>
-                <div className="agent-card-foot">
-                  <span>{completedCount} 项完成</span>
-                  <small title={agent.version}>{agent.version}</small>
-                </div>
-              </article>
-            );
-          })}
-        </div>
+        {selected ? (
+          <>
+            <div className="workspace-card">
+              <Icon name="folder" size={16} />
+              <div>
+                <span>工作目录</span>
+                <strong title={selected.cwd}>{shortPath(selected.cwd)}</strong>
+              </div>
+            </div>
 
-        <div className="system-note">
-          <Icon name="activity" />
-          <div>
-            <strong>运行策略</strong>
-            <p>任务默认逐项启动。外部发送、发布和删除不会自动执行。</p>
+            <div className="artifact-list">
+              {tasks.map((task) => {
+                const paths = extractPaths(task.output);
+                const active = task.id === selectedTask?.id;
+                return (
+                  <article
+                    className={`artifact-card ${active ? "is-active" : ""}`}
+                    key={task.id}
+                    onClick={() => setSelectedTaskId(task.id)}
+                  >
+                    <div className="artifact-card-head">
+                      <AgentMark agent={task.agent} small />
+                      <div>
+                        <strong>{task.title}</strong>
+                        <span className={`artifact-status status-${task.status}`}>
+                          {statusLabel(task.status)}
+                        </span>
+                      </div>
+                    </div>
+                    <p>
+                      {task.output ??
+                        task.error ??
+                        (task.status === "running"
+                          ? "正在生成产物，过程会实时显示在中间对话区。"
+                          : "尚未生成产物。")}
+                    </p>
+                    {paths.length > 0 && (
+                      <div className="path-list">
+                        {paths.map((path) => (
+                          <span key={path}>
+                            <Icon name="file" size={12} />
+                            {shortPath(path)}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                    <div className="artifact-actions">
+                      {task.status === "running" ? (
+                        <button
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            cancelTask(task);
+                          }}
+                        >
+                          <Icon name="stop" size={13} />
+                          停止
+                        </button>
+                      ) : ["failed", "cancelled", "completed"].includes(
+                          task.status,
+                        ) ? (
+                        <button
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            retryTask(task);
+                          }}
+                        >
+                          <Icon name="retry" size={13} />
+                          重置
+                        </button>
+                      ) : (
+                        <button
+                          disabled={!dependenciesReady(task)}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            runTask(task);
+                          }}
+                        >
+                          <Icon name="play" size={13} />
+                          启动
+                        </button>
+                      )}
+                      <time>
+                        {formatTime(task.completedAt ?? task.startedAt)}
+                      </time>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+
+            {selectedTask && (
+              <section className="brief-card">
+                <span>CURRENT BRIEF</span>
+                <h3>{selectedTask.title}</h3>
+                <p>{selectedTask.instruction}</p>
+                <div>
+                  <Icon name="check" size={13} />
+                  前序结果自动注入，无需 handoff
+                </div>
+              </section>
+            )}
+          </>
+        ) : (
+          <div className="artifact-empty">
+            <Icon name="file" />
+            <span>任务产物会集中出现在这里</span>
           </div>
-        </div>
+        )}
       </aside>
 
       {composerOpen && (
@@ -717,10 +989,9 @@ function App() {
               <Icon name="close" />
             </button>
             <p className="eyebrow">NEW WORKSTREAM</p>
-            <h2>你想让三个 Agent 完成什么？</h2>
+            <h2>你想和三个 Agent 完成什么？</h2>
             <p className="modal-description">
-              我会自动生成 Codex 设计、Hermes 资料、Claude 执行和 Codex
-              终审四个阶段。
+              创建后会进入实时对话工作台。你可以在每个阶段追问、纠正和介入。
             </p>
             <label>
               <span>任务目标</span>
@@ -742,16 +1013,6 @@ function App() {
                 />
               </div>
             </label>
-            <div className="composer-preview">
-              {(["codex", "hermes", "claude", "codex"] as AgentId[]).map(
-                (agent, index) => (
-                  <div key={`${agent}-${index}`}>
-                    <AgentMark agent={agent} small />
-                    {index < 3 && <span />}
-                  </div>
-                ),
-              )}
-            </div>
             <div className="modal-actions">
               <button
                 type="button"
@@ -766,48 +1027,10 @@ function App() {
                 disabled={loading || objective.trim().length < 4}
               >
                 <Icon name="spark" />
-                生成协作任务流
+                进入协作工作台
               </button>
             </div>
           </form>
-        </div>
-      )}
-
-      {detailTask && (
-        <div className="drawer-layer" onMouseDown={() => setDetailTask(undefined)}>
-          <aside
-            className="result-drawer"
-            onMouseDown={(event) => event.stopPropagation()}
-          >
-            <button
-              className="modal-close"
-              onClick={() => setDetailTask(undefined)}
-            >
-              <Icon name="close" />
-            </button>
-            <div className="drawer-agent">
-              <AgentMark agent={detailTask.agent} />
-              <div>
-                <span>{agentMeta[detailTask.agent].short}</span>
-                <strong>{detailTask.title}</strong>
-              </div>
-            </div>
-            <span className={`status-chip status-${detailTask.status}`}>
-              {statusLabel(detailTask.status)}
-            </span>
-            <section>
-              <p className="eyebrow">TASK BRIEF</p>
-              <p className="drawer-brief">{detailTask.instruction}</p>
-            </section>
-            <section>
-              <p className="eyebrow">RESULT</p>
-              <pre>
-                {detailTask.output ??
-                  detailTask.error ??
-                  "任务尚未产生结果。启动后，结构化输出会保存在这里，并自动成为后继 Agent 的上下文。"}
-              </pre>
-            </section>
-          </aside>
         </div>
       )}
     </div>

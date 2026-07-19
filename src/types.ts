@@ -50,6 +50,12 @@ export interface RunEvent {
   createdAt: string;
 }
 
+export interface SendMessageInput {
+  workstreamId: string;
+  taskId: string;
+  content: string;
+}
+
 export interface Dashboard {
   agents: AgentProbe[];
   workstreams: Workstream[];
