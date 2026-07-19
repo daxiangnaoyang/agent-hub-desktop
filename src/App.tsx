@@ -1,4 +1,6 @@
 import {
+  type CSSProperties,
+  type PointerEvent as ReactPointerEvent,
   useCallback,
   useEffect,
   useMemo,
@@ -23,6 +25,9 @@ import type {
 import "./App.css";
 
 const DEFAULT_CWD = "~/Hermes-agent";
+const DEFAULT_LEFT_WIDTH = 248;
+const DEFAULT_RIGHT_WIDTH = 330;
+type SettingsTab = "general" | "connectors" | "routing" | "layout";
 
 function agentGlyph(id: string) {
   return id
@@ -83,11 +88,94 @@ const demoAgents: AgentProbe[] = [
     capabilities: ["execution", "coding", "writing"],
     builtin: true,
   },
+  {
+    id: "openclaw",
+    name: "OpenClaw",
+    provider: "openclaw",
+    transport: "cli",
+    role: "执行 · 自定义 Agent",
+    color: "#56b6ff",
+    online: false,
+    version: "等待启用",
+    enabled: false,
+    command: "openclaw",
+    argsTemplate: ["agent", "--message", "{prompt}", "--json"],
+    capabilities: ["execution", "tools", "files"],
+    builtin: true,
+  },
+  {
+    id: "kimi-api",
+    name: "Kimi API",
+    provider: "moonshot",
+    transport: "openai_chat",
+    role: "模型 · 推理与内容",
+    color: "#60c5ba",
+    online: false,
+    version: "等待保存 API Key",
+    enabled: false,
+    argsTemplate: [],
+    endpoint: "https://api.moonshot.cn/v1/chat/completions",
+    model: "kimi-k3",
+    credentialRef: "kimi-api-key",
+    capabilities: ["planning", "research", "writing", "review"],
+    builtin: true,
+  },
+  {
+    id: "zhipu-api",
+    name: "智谱 GLM API",
+    provider: "zhipu",
+    transport: "openai_chat",
+    role: "模型 · 推理与内容",
+    color: "#4f8cff",
+    online: false,
+    version: "等待保存 API Key",
+    enabled: false,
+    argsTemplate: [],
+    endpoint: "https://open.bigmodel.cn/api/paas/v4/chat/completions",
+    model: "glm-5.2",
+    credentialRef: "zhipu-api-key",
+    capabilities: ["planning", "research", "writing", "review"],
+    builtin: true,
+  },
+  {
+    id: "cc-switch",
+    name: "CC Switch 网关",
+    provider: "cc-switch",
+    transport: "gateway",
+    role: "统管 · 路由与故障切换",
+    color: "#f0c674",
+    online: false,
+    version: "等待配置本地网关",
+    enabled: false,
+    argsTemplate: [],
+    endpoint: "http://127.0.0.1:15721/v1/chat/completions",
+    model: "configured-model",
+    credentialRef: "cc-switch-key",
+    capabilities: ["planning", "execution", "review", "gateway"],
+    builtin: true,
+  },
+  {
+    id: "custom-openai",
+    name: "自定义 OpenAI API",
+    provider: "custom",
+    transport: "openai_chat",
+    role: "模型 · OpenAI 兼容",
+    color: "#e7a85e",
+    online: false,
+    version: "等待配置",
+    enabled: false,
+    argsTemplate: [],
+    endpoint: "http://127.0.0.1:8000/v1/chat/completions",
+    model: "your-model",
+    credentialRef: "custom-openai-key",
+    capabilities: ["planning", "execution", "writing", "review"],
+    builtin: true,
+  },
 ];
 
 const previewWorkstream: Workstream = {
   id: "preview-workstream",
-  objective: "把 AgentHub 改造成可实时参与的三 Agent 协作工作台",
+  objective: "把智能中枢改造成可实时参与的多 Agent 协作工作台",
   cwd: DEFAULT_CWD,
   status: "running",
   createdAt: new Date().toISOString(),
@@ -238,6 +326,46 @@ function extractPaths(value?: string) {
   return [...new Set(matches)].slice(0, 5);
 }
 
+function routingRecommendation(objective: string, highRisk: boolean) {
+  const normalized = objective.toLowerCase();
+  const collaborationSignals = [
+    "调研",
+    "资料",
+    "事实",
+    "代码",
+    "文章",
+    "设计",
+    "迁移",
+    "发布",
+    "验证",
+    "review",
+    "research",
+  ];
+  if (
+    highRisk ||
+    collaborationSignals.some((keyword) => normalized.includes(keyword))
+  ) {
+    return {
+      mode: "multi" as RoutingMode,
+      title: "建议多 Agent 协同",
+      reason:
+        "任务包含跨能力、事实核对或高风险信号，建议拆成规划、执行与独立验收。",
+    };
+  }
+  if (objective.trim().length >= 4 && objective.trim().length <= 28) {
+    return {
+      mode: "single" as RoutingMode,
+      title: "可以单 Agent 完成",
+      reason: "目标较集中、依赖较少，可由一个 Agent 完成并自检。",
+    };
+  }
+  return {
+    mode: "auto" as RoutingMode,
+    title: "先由中枢判断",
+    reason: "填写具体目标后，中枢会结合风险、能力和连接器状态生成路由。",
+  };
+}
+
 function Icon({
   name,
   size = 18,
@@ -255,7 +383,9 @@ function Icon({
     | "file"
     | "terminal"
     | "copy"
-    | "close";
+    | "close"
+    | "settings"
+    | "expand";
   size?: number;
 }) {
   const paths: Record<string, React.ReactNode> = {
@@ -319,6 +449,20 @@ function Icon({
         <path d="M18 6 6 18" />
       </>
     ),
+    settings: (
+      <>
+        <circle cx="12" cy="12" r="3" />
+        <path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1-2.8 2.8-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.6V21h-4v-.1a1.7 1.7 0 0 0-1-1.6 1.7 1.7 0 0 0-1.9.3l-.1.1L4.2 17l.1-.1a1.7 1.7 0 0 0 .3-1.9A1.7 1.7 0 0 0 3 14H3v-4h.1a1.7 1.7 0 0 0 1.6-1 1.7 1.7 0 0 0-.3-1.9L4.2 7 7 4.2l.1.1a1.7 1.7 0 0 0 1.9.3A1.7 1.7 0 0 0 10 3V3h4v.1a1.7 1.7 0 0 0 1 1.6 1.7 1.7 0 0 0 1.9-.3l.1-.1L19.8 7l-.1.1a1.7 1.7 0 0 0-.3 1.9 1.7 1.7 0 0 0 1.6 1h.1v4H21a1.7 1.7 0 0 0-1.6 1Z" />
+      </>
+    ),
+    expand: (
+      <>
+        <path d="M8 3H3v5" />
+        <path d="M16 3h5v5" />
+        <path d="M8 21H3v-5" />
+        <path d="M16 21h5v-5" />
+      </>
+    ),
   };
   return (
     <svg
@@ -370,8 +514,10 @@ function App() {
   const [routePlan, setRoutePlan] = useState<RoutePlan>();
   const [composerOpen, setComposerOpen] = useState(false);
   const [connectorOpen, setConnectorOpen] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>("general");
   const [connectorDraft, setConnectorDraft] = useState<AgentProbe>();
   const [credentialSecret, setCredentialSecret] = useState("");
+  const [artifactViewer, setArtifactViewer] = useState<Task>();
   const [writebackTask, setWritebackTask] = useState<Task>();
   const [writebackPath, setWritebackPath] = useState("");
   const [writebackPreview, setWritebackPreview] =
@@ -382,6 +528,18 @@ function App() {
   const [error, setError] = useState<string>();
   const [showJumpLatest, setShowJumpLatest] = useState(false);
   const [copiedId, setCopiedId] = useState<string>();
+  const [leftPanelWidth, setLeftPanelWidth] = useState(() => {
+    const stored = Number(window.localStorage.getItem("acb-left-panel-width"));
+    return Number.isFinite(stored) && stored >= 210
+      ? stored
+      : DEFAULT_LEFT_WIDTH;
+  });
+  const [rightPanelWidth, setRightPanelWidth] = useState(() => {
+    const stored = Number(window.localStorage.getItem("acb-right-panel-width"));
+    return Number.isFinite(stored) && stored >= 300
+      ? stored
+      : DEFAULT_RIGHT_WIDTH;
+  });
   const conversationRef = useRef<HTMLElement>(null);
   const conversationEndRef = useRef<HTMLDivElement>(null);
   const followLatestRef = useRef(true);
@@ -390,6 +548,24 @@ function App() {
     () => new Map(dashboard.agents.map((agent) => [agent.id, agent])),
     [dashboard.agents],
   );
+  const routeRecommendation = useMemo(
+    () => routingRecommendation(objective, highRisk),
+    [objective, highRisk],
+  );
+
+  useEffect(() => {
+    window.localStorage.setItem(
+      "acb-left-panel-width",
+      String(leftPanelWidth),
+    );
+  }, [leftPanelWidth]);
+
+  useEffect(() => {
+    window.localStorage.setItem(
+      "acb-right-panel-width",
+      String(rightPanelWidth),
+    );
+  }, [rightPanelWidth]);
 
   useEffect(() => {
     const resetViewport = () => {
@@ -544,6 +720,47 @@ function App() {
     return task.dependencies.every(
       (dependency) => taskMap.get(dependency)?.status === "completed",
     );
+  }
+
+  function startPanelResize(
+    side: "left" | "right",
+    event: ReactPointerEvent<HTMLDivElement>,
+  ) {
+    event.preventDefault();
+    const startX = event.clientX;
+    const startWidth = side === "left" ? leftPanelWidth : rightPanelWidth;
+    document.body.classList.add("is-resizing");
+    const onMove = (moveEvent: PointerEvent) => {
+      const delta = moveEvent.clientX - startX;
+      if (side === "left") {
+        const available = window.innerWidth - rightPanelWidth - 430;
+        setLeftPanelWidth(
+          Math.min(Math.max(210, available), Math.max(210, startWidth + delta)),
+        );
+      } else {
+        const available = window.innerWidth - leftPanelWidth - 430;
+        setRightPanelWidth(
+          Math.min(Math.max(300, available), Math.max(300, startWidth - delta)),
+        );
+      }
+    };
+    const onUp = () => {
+      document.body.classList.remove("is-resizing");
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp, { once: true });
+  }
+
+  function resetLayout() {
+    setLeftPanelWidth(DEFAULT_LEFT_WIDTH);
+    setRightPanelWidth(DEFAULT_RIGHT_WIDTH);
+  }
+
+  function openSettings(tab: SettingsTab) {
+    setSettingsTab(tab);
+    setConnectorOpen(true);
   }
 
   async function previewRouting() {
@@ -845,13 +1062,21 @@ function App() {
         : "发送并启动";
 
   return (
-    <div className="app-shell">
+    <div
+      className="app-shell"
+      style={
+        {
+          "--left-panel-width": `${leftPanelWidth}px`,
+          "--right-panel-width": `${rightPanelWidth}px`,
+        } as CSSProperties
+      }
+    >
       <aside className="sidebar">
         <div className="brand">
-          <div className="brand-seal">象</div>
+          <div className="brand-seal">智</div>
           <div>
-            <strong>象枢</strong>
-            <span>AGENTHUB · LIVE</span>
+            <strong>智能中枢</strong>
+            <span>AGENT CENTRAL BRAIN</span>
           </div>
         </div>
 
@@ -938,18 +1163,26 @@ function App() {
           </div>
           <button
             className="connector-manage"
-            onClick={() => setConnectorOpen(true)}
+            onClick={() => openSettings("connectors")}
           >
-            <Icon name="plus" size={13} />
-            管理 Agent / CLI / API
+            <Icon name="settings" size={13} />
+            Agent 接入与管理
           </button>
         </section>
       </aside>
 
+      <div
+        className="pane-resizer pane-resizer-left"
+        role="separator"
+        aria-label="调整任务栏宽度"
+        aria-orientation="vertical"
+        onPointerDown={(event) => startPanelResize("left", event)}
+      />
+
       <main className="conversation-workspace">
         <header className="topbar">
           <div className="thread-title">
-            <span>象枢 / 协作任务</span>
+            <span>Agent Central Brain / 协作任务</span>
             <strong>{selected?.objective ?? "选择或创建一个任务"}</strong>
           </div>
           <div className="topbar-actions">
@@ -962,6 +1195,14 @@ function App() {
             )}
             <button className="icon-button" aria-label="刷新" onClick={refresh}>
               <Icon name="refresh" />
+            </button>
+            <button
+              className="settings-button"
+              aria-label="统一设置"
+              onClick={() => openSettings("general")}
+            >
+              <Icon name="settings" size={15} />
+              设置
             </button>
             <div className="user-badge">大象</div>
           </div>
@@ -978,9 +1219,9 @@ function App() {
 
         {!selected ? (
           <section className="welcome-panel">
-            <div className="welcome-core">象</div>
-            <p>ONE PERSON · OPEN AGENT HUB</p>
-            <h1>自由接入 Agent，一起把事情做完。</h1>
+            <div className="welcome-core">智</div>
+            <p>AGENT CENTRAL BRAIN</p>
+            <h1>一个中枢，调度所有 Agent。</h1>
             <span>
               实时看过程、随时补充方向、直接检查产物，不再靠 handoff 文件交接。
             </span>
@@ -1267,6 +1508,14 @@ function App() {
         )}
       </main>
 
+      <div
+        className="pane-resizer pane-resizer-right"
+        role="separator"
+        aria-label="调整产物栏宽度"
+        aria-orientation="vertical"
+        onPointerDown={(event) => startPanelResize("right", event)}
+      />
+
       <aside className="artifact-panel">
         <header className="artifact-head">
           <div>
@@ -1361,6 +1610,18 @@ function App() {
                           启动
                         </button>
                       )}
+                      {(task.output || task.error) && (
+                        <button
+                          className="artifact-view-button"
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            setArtifactViewer(task);
+                          }}
+                        >
+                          <Icon name="expand" size={13} />
+                          查看全文
+                        </button>
+                      )}
                       {task.output && (
                         <button
                           onClick={(event) => {
@@ -1441,16 +1702,20 @@ function App() {
             <p className="eyebrow">NEW WORKSTREAM</p>
             <h2>你想让哪些 Agent 一起完成？</h2>
             <p className="modal-description">
-              创建后会进入实时对话工作台。你可以在每个阶段追问、纠正和介入。
+              先选择由一个 Agent 独立完成，还是拆成多个 Agent 协作。拿不准时选“中枢判断”。
             </p>
             <div className="routing-mode-tabs">
               {(
                 [
-                  ["auto", "自动路由"],
-                  ["single", "单 Agent"],
-                  ["multi", "多 Agent"],
-                ] as [RoutingMode, string][]
-              ).map(([mode, label]) => (
+                  [
+                    "auto",
+                    "中枢判断",
+                    "根据目标、风险和能力自动决定单人或协作",
+                  ],
+                  ["single", "单 Agent", "目标单一、依赖少，由一个 Agent 完成并自检"],
+                  ["multi", "多 Agent", "跨能力或高风险，规划、执行和验收分工"],
+                ] as [RoutingMode, string, string][]
+              ).map(([mode, label, description]) => (
                 <button
                   type="button"
                   key={mode}
@@ -1463,7 +1728,8 @@ function App() {
                     setRoutePlan(undefined);
                   }}
                 >
-                  {label}
+                  <strong>{label}</strong>
+                  <small>{description}</small>
                 </button>
               ))}
             </div>
@@ -1477,6 +1743,27 @@ function App() {
                 rows={5}
               />
             </label>
+            <section
+              className={`routing-recommendation recommendation-${routeRecommendation.mode}`}
+            >
+              <Icon name="spark" size={16} />
+              <div>
+                <strong>{routeRecommendation.title}</strong>
+                <p>{routeRecommendation.reason}</p>
+              </div>
+              {routingMode !== routeRecommendation.mode &&
+                routeRecommendation.mode !== "auto" && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRoutingMode(routeRecommendation.mode);
+                      setRoutePlan(undefined);
+                    }}
+                  >
+                    采用建议
+                  </button>
+                )}
+            </section>
             <fieldset className="connector-picker">
               <legend>参与连接器</legend>
               {dashboard.agents.map((agent) => (
@@ -1525,7 +1812,15 @@ function App() {
             </button>
             {routePlan && (
               <section className="route-preview">
-                <p>{routePlan.reason}</p>
+                <header>
+                  <strong>
+                    中枢判定：
+                    {routePlan.stages.length === 1
+                      ? "单 Agent 独立处理"
+                      : `${routePlan.stages.length} 阶段协同`}
+                  </strong>
+                  <p>{routePlan.reason}</p>
+                </header>
                 {routePlan.stages.map((stage, index) => (
                   <div key={`${stage.title}-${index}`}>
                     <span>{index + 1}</span>
@@ -1605,20 +1900,137 @@ function App() {
       {connectorOpen && (
         <div className="modal-layer" onMouseDown={() => setConnectorOpen(false)}>
           <section
-            className="connector-modal"
+            className="connector-modal settings-modal"
             onMouseDown={(event) => event.stopPropagation()}
           >
             <header>
               <div>
-                <p className="eyebrow">CONNECTOR CENTER</p>
-                <h2>Agent / CLI / API 接入中心</h2>
-                <span>CLI 可操作本地工具；API 只返回文本；CC Switch 按统管网关接入。</span>
+                <p className="eyebrow">AGENT CENTRAL BRAIN</p>
+                <h2>统一设置</h2>
+                <span>Agent 接入、路由规则和工作台布局都从这里管理。</span>
               </div>
               <button className="modal-close" onClick={() => setConnectorOpen(false)}>
                 <Icon name="close" />
               </button>
             </header>
-            <div className="connector-layout">
+            <div className="settings-layout">
+              <nav className="settings-nav" aria-label="设置分类">
+                {(
+                  [
+                    ["general", "常规", "产品与运行状态"],
+                    ["connectors", "Agent 接入", "CLI、API、网关"],
+                    ["routing", "路由规则", "单 Agent 或协作"],
+                    ["layout", "界面布局", "面板尺寸与复位"],
+                  ] as [SettingsTab, string, string][]
+                ).map(([tab, label, description]) => (
+                  <button
+                    key={tab}
+                    className={settingsTab === tab ? "is-active" : ""}
+                    onClick={() => setSettingsTab(tab)}
+                  >
+                    <strong>{label}</strong>
+                    <small>{description}</small>
+                  </button>
+                ))}
+              </nav>
+              <div className="settings-content">
+                {settingsTab === "general" && (
+                  <section className="settings-page">
+                    <p className="eyebrow">GENERAL</p>
+                    <h3>智能中枢-Agent Central Brain</h3>
+                    <p>
+                      本地多 Agent 协作控制面。所有任务过程保存在本地 SQLite，长期事实通过审批写回 Obsidian。
+                    </p>
+                    <div className="settings-stat-grid">
+                      <article>
+                        <strong>{dashboard.agents.length}</strong>
+                        <span>已登记连接器</span>
+                      </article>
+                      <article>
+                        <strong>
+                          {dashboard.agents.filter((agent) => agent.enabled).length}
+                        </strong>
+                        <span>已启用</span>
+                      </article>
+                      <article>
+                        <strong>
+                          {dashboard.agents.filter((agent) => agent.online).length}
+                        </strong>
+                        <span>当前可用</span>
+                      </article>
+                    </div>
+                    <div className="settings-info-row">
+                      <span>默认工作目录</span>
+                      <strong>{shortPath(dashboard.defaultWorkspace)}</strong>
+                    </div>
+                    <button
+                      className="settings-primary-link"
+                      onClick={() => setSettingsTab("connectors")}
+                    >
+                      <Icon name="settings" size={15} />
+                      打开 Agent 接入管理
+                    </button>
+                  </section>
+                )}
+                {settingsTab === "routing" && (
+                  <section className="settings-page">
+                    <p className="eyebrow">ROUTING COMPASS</p>
+                    <h3>什么时候单 Agent，什么时候协作？</h3>
+                    <div className="routing-rule-list">
+                      <article>
+                        <strong>单 Agent</strong>
+                        <p>目标集中、依赖少、无独立事实核验要求、失败影响较低。</p>
+                        <span>例：改一句文案、解释代码、生成一个明确格式。</span>
+                      </article>
+                      <article>
+                        <strong>多 Agent</strong>
+                        <p>跨研究与执行、共享多个资产、需要独立验收，或包含发布、迁移、权限等风险。</p>
+                        <span>例：调研后写文章、重构并测试、发布前事实审校。</span>
+                      </article>
+                      <article>
+                        <strong>中枢判断</strong>
+                        <p>默认推荐。中枢读取目标、风险和连接器能力，生成可编辑 DAG，并说明理由。</p>
+                        <span>创建前仍由你确认，不会自动启动付费调用。</span>
+                      </article>
+                    </div>
+                  </section>
+                )}
+                {settingsTab === "layout" && (
+                  <section className="settings-page">
+                    <p className="eyebrow">LAYOUT</p>
+                    <h3>工作台布局</h3>
+                    <p>主界面两条竖向分隔线可以直接拖动，尺寸会保存在本机。</p>
+                    <label className="layout-control">
+                      <span>左侧任务栏：{Math.round(leftPanelWidth)}px</span>
+                      <input
+                        type="range"
+                        min="210"
+                        max="380"
+                        value={leftPanelWidth}
+                        onChange={(event) =>
+                          setLeftPanelWidth(Number(event.target.value))
+                        }
+                      />
+                    </label>
+                    <label className="layout-control">
+                      <span>右侧产物栏：{Math.round(rightPanelWidth)}px</span>
+                      <input
+                        type="range"
+                        min="300"
+                        max="620"
+                        value={rightPanelWidth}
+                        onChange={(event) =>
+                          setRightPanelWidth(Number(event.target.value))
+                        }
+                      />
+                    </label>
+                    <button className="secondary-action" onClick={resetLayout}>
+                      恢复默认布局
+                    </button>
+                  </section>
+                )}
+                {settingsTab === "connectors" && (
+                  <div className="connector-layout">
               <aside className="connector-list">
                 {dashboard.agents.map((agent) => (
                   <button
@@ -1836,6 +2248,103 @@ function App() {
                 )}
               </div>
             </div>
+                )}
+              </div>
+            </div>
+          </section>
+        </div>
+      )}
+
+      {artifactViewer && (
+        <div
+          className="modal-layer"
+          onMouseDown={() => setArtifactViewer(undefined)}
+        >
+          <section
+            className="artifact-reader"
+            onMouseDown={(event) => event.stopPropagation()}
+          >
+            <header>
+              <div>
+                <p className="eyebrow">FULL OUTPUT</p>
+                <h2>{artifactViewer.title}</h2>
+                <span>
+                  {agentById.get(artifactViewer.agent)?.name ?? artifactViewer.agent}
+                  {" · "}
+                  {statusLabel(artifactViewer.status)}
+                  {" · "}
+                  {formatTime(
+                    artifactViewer.completedAt ?? artifactViewer.startedAt,
+                  )}
+                </span>
+              </div>
+              <button
+                className="modal-close"
+                onClick={() => setArtifactViewer(undefined)}
+              >
+                <Icon name="close" />
+              </button>
+            </header>
+            <section className="artifact-reader-brief">
+              <strong>任务说明</strong>
+              <p>{artifactViewer.instruction}</p>
+            </section>
+            <pre className="artifact-reader-content">
+              {artifactViewer.output ??
+                artifactViewer.error ??
+                "当前任务还没有文本产物。"}
+            </pre>
+            {extractPaths(artifactViewer.output).length > 0 && (
+              <div className="artifact-reader-paths">
+                {extractPaths(artifactViewer.output).map((path) => (
+                  <span key={path}>
+                    <Icon name="file" size={13} />
+                    {path}
+                  </span>
+                ))}
+              </div>
+            )}
+            <footer>
+              <button
+                className="secondary-action"
+                onClick={() =>
+                  copyText(
+                    artifactViewer.output ?? artifactViewer.error ?? "",
+                    `artifact-${artifactViewer.id}`,
+                  )
+                }
+              >
+                <Icon name="copy" size={14} />
+                {copiedId === `artifact-${artifactViewer.id}`
+                  ? "已复制"
+                  : "复制全文"}
+              </button>
+              {artifactViewer.output && (
+                <button
+                  className="primary-action"
+                  onClick={() => {
+                    const task = artifactViewer;
+                    setArtifactViewer(undefined);
+                    setWritebackTask(task);
+                    setWritebackPath(
+                      `02-系统架构/AgentHub-任务写回/${new Date()
+                        .toISOString()
+                        .slice(0, 10)}-${task.id.slice(0, 8)}.md`,
+                    );
+                    setWritebackPreview(
+                      dashboard.writebackProposals.find(
+                        (proposal) =>
+                          proposal.taskId === task.id &&
+                          proposal.status === "pending",
+                      ),
+                    );
+                  }}
+                >
+                  <Icon name="file" size={14} />
+                  创建 Obsidian 写回提案
+                </button>
+              )}
+            </footer>
           </section>
         </div>
       )}

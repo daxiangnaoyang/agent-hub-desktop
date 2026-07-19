@@ -6,6 +6,11 @@
 
 ### Added
 
+- 产品更名为“智能中枢-Agent Central Brain”。
+- 顶部统一设置入口，集中管理 Agent 接入、路由规则和界面布局。
+- 单 Agent / 多 Agent 判断卡、推荐理由和任务内持续路由说明。
+- 产物全文阅读器与完整内容复制。
+- 左右面板拖拽调宽、本地尺寸记忆和布局复位。
 - 开放连接器中心，支持 CLI、OpenAI 兼容 API 和本地统管网关。
 - Codex、Hermes、Claude Code、OpenClaw、Kimi、智谱、自定义 API、CC Switch 内置预设。
 - 自动路由、单 Agent、多 Agent 三种任务模式与可解释、可编辑 DAG 预览。

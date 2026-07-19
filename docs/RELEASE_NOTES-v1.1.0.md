@@ -1,10 +1,14 @@
-# 象枢 AgentHub Desktop v1.1.0
+# 智能中枢-Agent Central Brain v1.1.0
 
 v1.1 把固定的 Codex + Hermes + Claude Code 协作台升级为开放连接器工作台。
 
 ## 主要变化
 
 - 自由接入 CLI Agent、OpenAI 兼容 API 和本地统管网关。
+- 顶部统一设置入口集中管理 Agent 接入、路由规则与界面布局。
+- 新建任务直接说明单 Agent / 多 Agent 的判断口径，并给出中枢推荐。
+- 右侧产物可以打开全文阅读器，不再只能查看四行摘要。
+- 左右栏支持拖拽调宽、尺寸记忆与一键复位。
 - 内置 OpenClaw、Kimi、智谱与 CC Switch 配置入口。
 - 新建任务时可选择自动路由、单 Agent 或多 Agent。
 - 路由罗盘展示分工原因、阶段依赖，并允许修改每阶段使用的连接器。

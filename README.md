@@ -1,8 +1,8 @@
-# 象枢 AgentHub Desktop
+# 智能中枢-Agent Central Brain
 
 把任意 CLI Agent、OpenAI 兼容 API 与本地统管网关聚合进一个可实时参与的桌面工作台。
 
-象枢不是聊天窗口的拼接，而是一个面向真实任务的开放协作中枢。内置 Codex、Hermes、Claude Code、OpenClaw、Kimi、智谱、自定义 OpenAI API 与 CC Switch 预设；操作者可以决定单 Agent 独立完成、多 Agent 协同或由路由罗盘自动分工。
+智能中枢不是聊天窗口的拼接，而是一个面向真实任务的开放协作中枢。内置 Codex、Hermes、Claude Code、OpenClaw、Kimi、智谱、自定义 OpenAI API 与 CC Switch 预设；操作者可以决定单 Agent 独立完成、多 Agent 协同或由路由罗盘自动分工。
 
 > 当前开发版本：`v1.1.0`
 >
@@ -15,6 +15,9 @@
 - 开放连接器中心：支持 CLI、OpenAI-compatible `chat/completions` 和本地统管网关。
 - 内置 Codex、Hermes、Claude Code、OpenClaw、Kimi API、智谱 GLM API、自定义 API、CC Switch 预设。
 - 路由罗盘支持自动路由、单 Agent、多 Agent，并展示选择理由和可编辑 DAG。
+- 顶部统一设置入口集中管理 Agent 接入、路由口径和界面布局。
+- 左右主面板支持拖拽调宽并自动记住尺寸。
+- 产物摘要可打开全文阅读器、复制完整内容并继续创建 Obsidian 写回提案。
 - 左侧任务与协作成员、中间实时对话、右侧产物的三栏工作台。
 - 实时显示 Agent 回复、命令执行、文件修改和工具调用进度。
 - 用户可在执行过程中补充方向；系统保留已有事件，终止旧轮次并携带上下文续跑。
@@ -53,7 +56,7 @@ flowchart LR
 | OpenAI 兼容 API | Kimi、智谱、其他兼容服务 | 当前提供文本推理；不会直接获得本地文件和工具权限 |
 | 统管网关 | CC Switch、自建路由层、兼容网关 | 统一模型、账号与故障切换；网关本身不是任务 Agent |
 
-CLI 参数模板支持 `{prompt}`、`{cwd}`、`{model}` 占位符，进程由象枢直接启动，不经过 shell。API endpoint 必须使用 HTTPS；仅 `localhost` / `127.0.0.1` 允许 HTTP。
+CLI 参数模板支持 `{prompt}`、`{cwd}`、`{model}` 占位符，进程由智能中枢直接启动，不经过 shell。API endpoint 必须使用 HTTPS；仅 `localhost` / `127.0.0.1` 允许 HTTP。
 
 ## 安装
 
@@ -75,7 +78,7 @@ CLI 参数模板支持 `{prompt}`、`{cwd}`、`{model}` 占位符，进程由象
 
 ## 快速开始
 
-1. 启动象枢，在左下角打开“管理 Agent / CLI / API”。
+1. 启动智能中枢，点击顶部“设置”，进入“Agent 接入”。
 2. 启用需要的预设，或添加自定义连接器；API Key 会写入 macOS Keychain。
 3. 新建任务，选择自动路由、单 Agent 或多 Agent，并生成路由预览。
 4. 必要时在预览中调整每个阶段使用的连接器。
@@ -90,7 +93,7 @@ CLI 参数模板支持 `{prompt}`、`{cwd}`、`{model}` 占位符，进程由象
 ~/Library/Application Support/com.daxiang.agenthub/agenthub-v1.sqlite3
 ```
 
-- API Key 只保存到 macOS Keychain；象枢数据库不保存明文。
+- API Key 只保存到 macOS Keychain；智能中枢数据库不保存明文。
 - CLI Agent 认证仍由各自 CLI 管理。
 - 任务目标、对话事件、工作目录和 Agent 输出会保存在本地 SQLite。
 - 1.1 不自动写回 Obsidian；只有人工批准的提案才会创建或追加文件。
@@ -115,7 +118,7 @@ CLI 参数模板支持 `{prompt}`、`{cwd}`、`{model}` 占位符，进程由象
 - API 连接器当前使用非流式 `chat/completions`；取消会立即作废结果，但底层 HTTP 请求可能继续到超时。
 - API 连接器当前只提供文本能力；如需本地文件和工具操作，应使用 CLI Agent 或具备工具代理能力的网关。
 - 暂无进程外权限拦截器、成本统计和自动更新。
-- Hermes 实际可加载的 Skill 由其本地运行环境决定，象枢只负责发现 CLI 和派发任务。
+- Hermes 实际可加载的 Skill 由其本地运行环境决定，智能中枢只负责发现 CLI 和派发任务。
 
 ## 本地开发
 
