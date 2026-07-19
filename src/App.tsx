@@ -11,60 +11,77 @@ import type {
   AgentId,
   AgentProbe,
   Dashboard,
+  RoutePlan,
+  RoutingMode,
   RunEvent,
   SendMessageInput,
   Task,
+  Transport,
   Workstream,
+  WritebackProposal,
 } from "./types";
 import "./App.css";
 
 const DEFAULT_CWD = "~/Hermes-agent";
 
-const agentMeta: Record<
-  AgentId,
-  { glyph: string; short: string; description: string }
-> = {
-  codex: {
-    glyph: "C",
-    short: "中枢",
-    description: "设计、路由与最终验收",
-  },
-  hermes: {
-    glyph: "H",
-    short: "资料",
-    description: "事实、资产与知识沉淀",
-  },
-  claude: {
-    glyph: "A",
-    short: "执行",
-    description: "代码、长文与主体生产",
-  },
-};
+function agentGlyph(id: string) {
+  return id
+    .split(/[-_\s]/)
+    .filter(Boolean)
+    .map((part) => part[0]?.toUpperCase())
+    .join("")
+    .slice(0, 2);
+}
+
+function agentShort(agent?: AgentProbe) {
+  return agent?.role.split(/[·｜]/)[0]?.trim() || agent?.name || "Agent";
+}
 
 const demoAgents: AgentProbe[] = [
   {
     id: "codex",
     name: "Codex",
+    provider: "openai",
+    transport: "cli",
     role: "中枢 · 规划与验收",
     color: "#ff8a3d",
     online: true,
     version: "codex-cli · 已连接",
+    enabled: true,
+    command: "codex",
+    argsTemplate: [],
+    capabilities: ["planning", "execution", "review"],
+    builtin: true,
   },
   {
     id: "hermes",
     name: "Hermes",
+    provider: "hermes",
+    transport: "cli",
     role: "资料 · 沉淀与自动化",
     color: "#38c99a",
     online: true,
     version: "Hermes Agent · 已连接",
+    enabled: true,
+    command: "hermes",
+    argsTemplate: [],
+    capabilities: ["knowledge", "automation"],
+    builtin: true,
   },
   {
     id: "claude",
     name: "Claude Code",
+    provider: "anthropic",
+    transport: "cli",
     role: "执行 · 长文与代码",
     color: "#a889ff",
     online: true,
     version: "Claude Code · 已连接",
+    enabled: true,
+    command: "claude",
+    argsTemplate: [],
+    capabilities: ["execution", "coding", "writing"],
+    builtin: true,
   },
 ];
 
@@ -74,6 +91,8 @@ const previewWorkstream: Workstream = {
   cwd: DEFAULT_CWD,
   status: "running",
   createdAt: new Date().toISOString(),
+  routingMode: "multi",
+  routeReason: "资料型开发任务，由规划、知识与执行 Agent 组成协作链。",
 };
 
 const previewTasks: Task[] = [
@@ -157,6 +176,7 @@ const emptyDashboard: Dashboard = {
   workstreams: [],
   tasks: [],
   events: [],
+  writebackProposals: [],
   defaultWorkspace: DEFAULT_CWD,
 };
 
@@ -165,6 +185,7 @@ const previewDashboard: Dashboard = {
   workstreams: [previewWorkstream],
   tasks: previewTasks,
   events: previewEvents,
+  writebackProposals: [],
   defaultWorkspace: DEFAULT_CWD,
 };
 
@@ -192,6 +213,7 @@ function statusLabel(status: Task["status"]) {
       completed: "已完成",
       failed: "失败",
       cancelled: "已取消",
+      interrupted: "已介入",
     } as const
   )[status];
 }
@@ -315,10 +337,21 @@ function Icon({
   );
 }
 
-function AgentMark({ agent, small = false }: { agent: AgentId; small?: boolean }) {
+function AgentMark({
+  agent,
+  probe,
+  small = false,
+}: {
+  agent: AgentId;
+  probe?: AgentProbe;
+  small?: boolean;
+}) {
   return (
-    <span className={`agent-mark agent-${agent} ${small ? "is-small" : ""}`}>
-      {agentMeta[agent].glyph}
+    <span
+      className={`agent-mark ${small ? "is-small" : ""}`}
+      style={{ background: probe?.color || "#6f6b73" }}
+    >
+      {agentGlyph(agent)}
     </span>
   );
 }
@@ -331,7 +364,18 @@ function App() {
   const [selectedTaskId, setSelectedTaskId] = useState<string>();
   const [objective, setObjective] = useState("");
   const [cwd, setCwd] = useState(DEFAULT_CWD);
+  const [routingMode, setRoutingMode] = useState<RoutingMode>("auto");
+  const [selectedConnectors, setSelectedConnectors] = useState<string[]>([]);
+  const [highRisk, setHighRisk] = useState(false);
+  const [routePlan, setRoutePlan] = useState<RoutePlan>();
   const [composerOpen, setComposerOpen] = useState(false);
+  const [connectorOpen, setConnectorOpen] = useState(false);
+  const [connectorDraft, setConnectorDraft] = useState<AgentProbe>();
+  const [credentialSecret, setCredentialSecret] = useState("");
+  const [writebackTask, setWritebackTask] = useState<Task>();
+  const [writebackPath, setWritebackPath] = useState("");
+  const [writebackPreview, setWritebackPreview] =
+    useState<WritebackProposal>();
   const [loading, setLoading] = useState(true);
   const [busyTask, setBusyTask] = useState<string>();
   const [message, setMessage] = useState("");
@@ -341,6 +385,11 @@ function App() {
   const conversationRef = useRef<HTMLElement>(null);
   const conversationEndRef = useRef<HTMLDivElement>(null);
   const followLatestRef = useRef(true);
+
+  const agentById = useMemo(
+    () => new Map(dashboard.agents.map((agent) => [agent.id, agent])),
+    [dashboard.agents],
+  );
 
   useEffect(() => {
     const resetViewport = () => {
@@ -359,6 +408,7 @@ function App() {
   const refresh = useCallback(async () => {
     if (!isTauriRuntime()) {
       setDashboard(previewDashboard);
+      setSelectedConnectors(demoAgents.map((agent) => agent.id));
       setSelectedId(previewWorkstream.id);
       setSelectedTaskId("preview-3");
       setLoading(false);
@@ -367,6 +417,11 @@ function App() {
     try {
       const next = await invoke<Dashboard>("get_dashboard");
       setDashboard(next);
+      setSelectedConnectors((current) =>
+        current.length
+          ? current
+          : next.agents.filter((agent) => agent.enabled).map((agent) => agent.id),
+      );
       setCwd((current) =>
         current === DEFAULT_CWD ? next.defaultWorkspace : current,
       );
@@ -491,6 +546,39 @@ function App() {
     );
   }
 
+  async function previewRouting() {
+    if (!objective.trim()) return;
+    if (!isTauriRuntime()) {
+      setRoutePlan({
+        mode: routingMode,
+        reason: "预览模式示例：根据目标、风险和连接器能力生成可编辑协作链。",
+        stages: previewTasks.map((task) => ({
+          connectorId: task.agent,
+          title: task.title,
+          instruction: task.instruction,
+          dependencies: task.dependencies.map((id) =>
+            previewTasks.findIndex((item) => item.id === id),
+          ),
+        })),
+      });
+      return;
+    }
+    try {
+      const plan = await invoke<RoutePlan>("preview_route", {
+        input: {
+          objective,
+          mode: routingMode,
+          selectedConnectorIds: selectedConnectors,
+          highRisk,
+        },
+      });
+      setRoutePlan(plan);
+      setError(undefined);
+    } catch (reason) {
+      setError(String(reason));
+    }
+  }
+
   async function createWorkstream(event: React.FormEvent) {
     event.preventDefault();
     if (!objective.trim()) return;
@@ -501,10 +589,18 @@ function App() {
     setLoading(true);
     try {
       const workstream = await invoke<Workstream>("create_workstream", {
-        input: { objective, cwd },
+        input: {
+          objective,
+          cwd,
+          routingMode,
+          selectedConnectorIds: selectedConnectors,
+          highRisk,
+          stages: routePlan?.stages,
+        },
       });
       setObjective("");
       setComposerOpen(false);
+      setRoutePlan(undefined);
       setSelectedId(workstream.id);
       setSelectedTaskId(undefined);
       await refresh();
@@ -574,6 +670,135 @@ function App() {
       setError(String(reason));
     } finally {
       setBusyTask(undefined);
+    }
+  }
+
+  function newConnector(transport: Transport = "cli"): AgentProbe {
+    return {
+      id: "",
+      name: "",
+      provider: "custom",
+      transport,
+      role: "自定义 · Agent",
+      color: "#5da8ff",
+      enabled: true,
+      command: transport === "cli" ? "" : undefined,
+      argsTemplate: transport === "cli" ? ["{prompt}"] : [],
+      endpoint:
+        transport === "cli"
+          ? undefined
+          : "http://127.0.0.1:8000/v1/chat/completions",
+      model: transport === "cli" ? undefined : "your-model",
+      credentialRef: transport === "cli" ? undefined : "custom-agent-key",
+      capabilities: ["execution", "writing"],
+      online: false,
+      version: "尚未检测",
+      builtin: false,
+    };
+  }
+
+  async function saveConnectorConfig() {
+    if (!connectorDraft || !isTauriRuntime()) return;
+    try {
+      await invoke("save_connector", {
+        input: {
+          id: connectorDraft.id || undefined,
+          name: connectorDraft.name,
+          provider: connectorDraft.provider,
+          transport: connectorDraft.transport,
+          role: connectorDraft.role,
+          color: connectorDraft.color,
+          enabled: connectorDraft.enabled,
+          command: connectorDraft.command,
+          argsTemplate: connectorDraft.argsTemplate,
+          endpoint: connectorDraft.endpoint,
+          model: connectorDraft.model,
+          credentialRef: connectorDraft.credentialRef,
+          capabilities: connectorDraft.capabilities,
+        },
+      });
+      if (credentialSecret.trim() && connectorDraft.credentialRef) {
+        await invoke("save_connector_credential", {
+          input: {
+            credentialRef: connectorDraft.credentialRef,
+            secret: credentialSecret,
+          },
+        });
+      }
+      setCredentialSecret("");
+      setConnectorDraft(undefined);
+      await refresh();
+    } catch (reason) {
+      setError(String(reason));
+    }
+  }
+
+  async function toggleConnector(agent: AgentProbe) {
+    setConnectorDraft({ ...agent, enabled: !agent.enabled });
+    if (!isTauriRuntime()) return;
+    try {
+      await invoke("save_connector", {
+        input: {
+          ...agent,
+          enabled: !agent.enabled,
+          id: agent.id,
+        },
+      });
+      setConnectorDraft(undefined);
+      await refresh();
+    } catch (reason) {
+      setError(String(reason));
+    }
+  }
+
+  async function deleteConnectorConfig(agent: AgentProbe) {
+    if (agent.builtin || !agent.id || !isTauriRuntime()) return;
+    if (!window.confirm(`删除自定义连接器“${agent.name}”？Keychain 中的密钥不会自动删除。`)) {
+      return;
+    }
+    try {
+      await invoke("delete_connector", { id: agent.id });
+      setConnectorDraft(undefined);
+      await refresh();
+    } catch (reason) {
+      setError(String(reason));
+    }
+  }
+
+  async function createWriteback(task: Task) {
+    if (!isTauriRuntime()) return;
+    try {
+      const proposal = await invoke<WritebackProposal>(
+        "create_writeback_proposal",
+        {
+          input: {
+            taskId: task.id,
+            targetPath: writebackPath,
+            mode: "create",
+            evidenceStatus: "unverified",
+          },
+        },
+      );
+      setWritebackPreview(proposal);
+      await refresh();
+    } catch (reason) {
+      setError(String(reason));
+    }
+  }
+
+  async function decideWriteback(proposal: WritebackProposal, apply: boolean) {
+    if (!isTauriRuntime()) return;
+    try {
+      if (apply) {
+        await invoke("apply_writeback", { id: proposal.id });
+      } else {
+        await invoke("reject_writeback", { id: proposal.id });
+      }
+      setWritebackPreview(undefined);
+      setWritebackTask(undefined);
+      await refresh();
+    } catch (reason) {
+      setError(String(reason));
     }
   }
 
@@ -687,19 +912,20 @@ function App() {
           <div className="members-title">
             <span>协作成员</span>
             <small>
-              {dashboard.agents.filter((agent) => agent.online).length}/3 在线
+              {dashboard.agents.filter((agent) => agent.online).length}/
+              {dashboard.agents.filter((agent) => agent.enabled).length} 可用
             </small>
           </div>
-          {dashboard.agents.map((agent) => {
+          {dashboard.agents.filter((agent) => agent.enabled).map((agent) => {
             const activeTask = tasks.find(
               (task) => task.agent === agent.id && task.status === "running",
             );
             return (
               <div className="member-row" key={agent.id}>
-                <AgentMark agent={agent.id} small />
+                <AgentMark agent={agent.id} probe={agent} small />
                 <div>
                   <strong>{agent.name}</strong>
-                  <span>{activeTask?.title ?? agentMeta[agent.id].description}</span>
+                  <span>{activeTask?.title ?? agent.role}</span>
                 </div>
                 <i className={agent.online ? "online" : "offline"} />
               </div>
@@ -710,6 +936,13 @@ function App() {
             <span>Obsidian 大脑</span>
             <i />
           </div>
+          <button
+            className="connector-manage"
+            onClick={() => setConnectorOpen(true)}
+          >
+            <Icon name="plus" size={13} />
+            管理 Agent / CLI / API
+          </button>
         </section>
       </aside>
 
@@ -746,8 +979,8 @@ function App() {
         {!selected ? (
           <section className="welcome-panel">
             <div className="welcome-core">象</div>
-            <p>ONE PERSON · THREE AGENTS</p>
-            <h1>和三个 Agent 一起把事情做完。</h1>
+            <p>ONE PERSON · OPEN AGENT HUB</p>
+            <h1>自由接入 Agent，一起把事情做完。</h1>
             <span>
               实时看过程、随时补充方向、直接检查产物，不再靠 handoff 文件交接。
             </span>
@@ -775,7 +1008,11 @@ function App() {
                     <span className="stage-index">
                       {String(index + 1).padStart(2, "0")}
                     </span>
-                    <AgentMark agent={task.agent} small />
+                    <AgentMark
+                      agent={task.agent}
+                      probe={agentById.get(task.agent)}
+                      small
+                    />
                     <span className="stage-copy">
                       <strong>{task.title}</strong>
                       <small>{statusLabel(task.status)}</small>
@@ -785,6 +1022,10 @@ function App() {
                 );
               })}
             </section>
+            <div className="route-reason">
+              <span>{selected.routingMode === "auto" ? "自动路由" : selected.routingMode === "single" ? "单 Agent" : "多 Agent"}</span>
+              <p>{selected.routeReason}</p>
+            </div>
 
             <div className="conversation-shell">
               <section
@@ -873,7 +1114,10 @@ function App() {
                       {isUser ? (
                         <div className="message-avatar user">象</div>
                       ) : (
-                        <AgentMark agent={event.agent} />
+                        <AgentMark
+                          agent={event.agent}
+                          probe={agentById.get(event.agent)}
+                        />
                       )}
                       <div className="message-block">
                         <div className="message-meta">
@@ -930,7 +1174,11 @@ function App() {
 
                 {selectedTask?.status === "running" && (
                   <div className="typing-row">
-                    <AgentMark agent={selectedTask.agent} small />
+                    <AgentMark
+                      agent={selectedTask.agent}
+                      probe={agentById.get(selectedTask.agent)}
+                      small
+                    />
                     <span>
                       <i />
                       <i />
@@ -965,8 +1213,12 @@ function App() {
                     className={selectedTask?.id === task.id ? "is-active" : ""}
                     onClick={() => setSelectedTaskId(task.id)}
                   >
-                    <AgentMark agent={task.agent} small />
-                    {agentMeta[task.agent].short}
+                    <AgentMark
+                      agent={task.agent}
+                      probe={agentById.get(task.agent)}
+                      small
+                    />
+                    {agentShort(agentById.get(task.agent))}
                     {task.status === "running" && <i />}
                   </button>
                 ))}
@@ -983,7 +1235,7 @@ function App() {
                   }}
                   placeholder={
                     selectedTask?.status === "running"
-                      ? `补充方向、纠正理解或要求 ${agentMeta[selectedTask.agent].short} 立即调整……`
+                      ? `补充方向、纠正理解或要求 ${agentShort(agentById.get(selectedTask.agent))} 立即调整……`
                       : "输入消息，启动当前阶段或继续追问……"
                   }
                   rows={2}
@@ -1045,7 +1297,11 @@ function App() {
                     onClick={() => setSelectedTaskId(task.id)}
                   >
                     <div className="artifact-card-head">
-                      <AgentMark agent={task.agent} small />
+                      <AgentMark
+                        agent={task.agent}
+                        probe={agentById.get(task.agent)}
+                        small
+                      />
                       <div>
                         <strong>{task.title}</strong>
                         <span className={`artifact-status status-${task.status}`}>
@@ -1105,6 +1361,29 @@ function App() {
                           启动
                         </button>
                       )}
+                      {task.output && (
+                        <button
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            setWritebackTask(task);
+                            setWritebackPath(
+                              `02-系统架构/AgentHub-任务写回/${new Date()
+                                .toISOString()
+                                .slice(0, 10)}-${task.id.slice(0, 8)}.md`,
+                            );
+                            setWritebackPreview(
+                              dashboard.writebackProposals.find(
+                                (proposal) =>
+                                  proposal.taskId === task.id &&
+                                  proposal.status === "pending",
+                              ),
+                            );
+                          }}
+                        >
+                          <Icon name="file" size={13} />
+                          写回
+                        </button>
+                      )}
                       <time>
                         {formatTime(task.completedAt ?? task.startedAt)}
                       </time>
@@ -1123,6 +1402,17 @@ function App() {
                   <Icon name="check" size={13} />
                   前序结果自动注入，无需 handoff
                 </div>
+              </section>
+            )}
+            {dashboard.writebackProposals.some(
+              (proposal) =>
+                proposal.workstreamId === selected.id &&
+                proposal.status === "pending",
+            ) && (
+              <section className="writeback-pending">
+                <span>OBSIDIAN REVIEW</span>
+                <strong>有待批准写回提案</strong>
+                <small>写回前必须查看目标路径与内容，不会静默覆盖。</small>
               </section>
             )}
           </>
@@ -1149,10 +1439,34 @@ function App() {
               <Icon name="close" />
             </button>
             <p className="eyebrow">NEW WORKSTREAM</p>
-            <h2>你想和三个 Agent 完成什么？</h2>
+            <h2>你想让哪些 Agent 一起完成？</h2>
             <p className="modal-description">
               创建后会进入实时对话工作台。你可以在每个阶段追问、纠正和介入。
             </p>
+            <div className="routing-mode-tabs">
+              {(
+                [
+                  ["auto", "自动路由"],
+                  ["single", "单 Agent"],
+                  ["multi", "多 Agent"],
+                ] as [RoutingMode, string][]
+              ).map(([mode, label]) => (
+                <button
+                  type="button"
+                  key={mode}
+                  className={routingMode === mode ? "is-active" : ""}
+                  onClick={() => {
+                    setRoutingMode(mode);
+                    if (mode === "single" && selectedConnectors.length > 1) {
+                      setSelectedConnectors([selectedConnectors[0]]);
+                    }
+                    setRoutePlan(undefined);
+                  }}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
             <label>
               <span>任务目标</span>
               <textarea
@@ -1163,6 +1477,96 @@ function App() {
                 rows={5}
               />
             </label>
+            <fieldset className="connector-picker">
+              <legend>参与连接器</legend>
+              {dashboard.agents.map((agent) => (
+                <label key={agent.id}>
+                  <input
+                    type="checkbox"
+                    checked={selectedConnectors.includes(agent.id)}
+                    disabled={!agent.enabled}
+                    onChange={() => {
+                      setSelectedConnectors((current) =>
+                        routingMode === "single"
+                          ? [agent.id]
+                          : current.includes(agent.id)
+                          ? current.filter((id) => id !== agent.id)
+                          : [...current, agent.id],
+                      );
+                      setRoutePlan(undefined);
+                    }}
+                  />
+                  <AgentMark agent={agent.id} probe={agent} small />
+                  <span>
+                    {agent.name}
+                    <small>{agent.transport}</small>
+                  </span>
+                </label>
+              ))}
+            </fieldset>
+            <label className="risk-toggle">
+              <input
+                type="checkbox"
+                checked={highRisk}
+                onChange={(event) => {
+                  setHighRisk(event.target.checked);
+                  setRoutePlan(undefined);
+                }}
+              />
+              <span>涉及发布、删除、配置、权限等高风险动作，强制独立终审</span>
+            </label>
+            <button
+              type="button"
+              className="route-preview-button"
+              onClick={previewRouting}
+              disabled={objective.trim().length < 4 || selectedConnectors.length === 0}
+            >
+              生成路由预览
+            </button>
+            {routePlan && (
+              <section className="route-preview">
+                <p>{routePlan.reason}</p>
+                {routePlan.stages.map((stage, index) => (
+                  <div key={`${stage.title}-${index}`}>
+                    <span>{index + 1}</span>
+                    <input
+                      value={stage.title}
+                      onChange={(event) =>
+                        setRoutePlan({
+                          ...routePlan,
+                          stages: routePlan.stages.map((item, itemIndex) =>
+                            itemIndex === index
+                              ? { ...item, title: event.target.value }
+                              : item,
+                          ),
+                        })
+                      }
+                    />
+                    <select
+                      value={stage.connectorId}
+                      onChange={(event) =>
+                        setRoutePlan({
+                          ...routePlan,
+                          stages: routePlan.stages.map((item, itemIndex) =>
+                            itemIndex === index
+                              ? { ...item, connectorId: event.target.value }
+                              : item,
+                          ),
+                        })
+                      }
+                    >
+                      {dashboard.agents
+                        .filter((agent) => agent.enabled)
+                        .map((agent) => (
+                          <option key={agent.id} value={agent.id}>
+                            {agent.name}
+                          </option>
+                        ))}
+                    </select>
+                  </div>
+                ))}
+              </section>
+            )}
             <label>
               <span>工作目录</span>
               <div className="path-input">
@@ -1184,13 +1588,327 @@ function App() {
               <button
                 type="submit"
                 className="primary-action"
-                disabled={loading || objective.trim().length < 4}
+                disabled={
+                  loading ||
+                  objective.trim().length < 4 ||
+                  selectedConnectors.length === 0
+                }
               >
                 <Icon name="spark" />
                 进入协作工作台
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {connectorOpen && (
+        <div className="modal-layer" onMouseDown={() => setConnectorOpen(false)}>
+          <section
+            className="connector-modal"
+            onMouseDown={(event) => event.stopPropagation()}
+          >
+            <header>
+              <div>
+                <p className="eyebrow">CONNECTOR CENTER</p>
+                <h2>Agent / CLI / API 接入中心</h2>
+                <span>CLI 可操作本地工具；API 只返回文本；CC Switch 按统管网关接入。</span>
+              </div>
+              <button className="modal-close" onClick={() => setConnectorOpen(false)}>
+                <Icon name="close" />
+              </button>
+            </header>
+            <div className="connector-layout">
+              <aside className="connector-list">
+                {dashboard.agents.map((agent) => (
+                  <button
+                    key={agent.id}
+                    className={connectorDraft?.id === agent.id ? "is-active" : ""}
+                    onClick={() => {
+                      setConnectorDraft({ ...agent });
+                      setCredentialSecret("");
+                    }}
+                  >
+                    <AgentMark agent={agent.id} probe={agent} small />
+                    <span>
+                      <strong>{agent.name}</strong>
+                      <small>
+                        {agent.transport} · {agent.version}
+                      </small>
+                    </span>
+                    <i className={agent.online ? "online" : "offline"} />
+                  </button>
+                ))}
+                <div className="connector-add">
+                  <button onClick={() => setConnectorDraft(newConnector("cli"))}>
+                    + CLI
+                  </button>
+                  <button
+                    onClick={() => setConnectorDraft(newConnector("openai_chat"))}
+                  >
+                    + API
+                  </button>
+                  <button onClick={() => setConnectorDraft(newConnector("gateway"))}>
+                    + 网关
+                  </button>
+                </div>
+              </aside>
+              <div className="connector-editor">
+                {connectorDraft ? (
+                  <>
+                    <div className="connector-form-grid">
+                      <label>
+                        <span>名称</span>
+                        <input
+                          value={connectorDraft.name}
+                          onChange={(event) =>
+                            setConnectorDraft({
+                              ...connectorDraft,
+                              name: event.target.value,
+                            })
+                          }
+                        />
+                      </label>
+                      <label>
+                        <span>接入方式</span>
+                        <select
+                          value={connectorDraft.transport}
+                          onChange={(event) =>
+                            setConnectorDraft({
+                              ...connectorDraft,
+                              transport: event.target.value as Transport,
+                            })
+                          }
+                        >
+                          <option value="cli">CLI Agent</option>
+                          <option value="openai_chat">OpenAI 兼容 API</option>
+                          <option value="gateway">统管网关</option>
+                        </select>
+                      </label>
+                      <label>
+                        <span>Provider</span>
+                        <input
+                          value={connectorDraft.provider}
+                          onChange={(event) =>
+                            setConnectorDraft({
+                              ...connectorDraft,
+                              provider: event.target.value,
+                            })
+                          }
+                        />
+                      </label>
+                      <label>
+                        <span>角色说明</span>
+                        <input
+                          value={connectorDraft.role}
+                          onChange={(event) =>
+                            setConnectorDraft({
+                              ...connectorDraft,
+                              role: event.target.value,
+                            })
+                          }
+                        />
+                      </label>
+                    </div>
+                    {connectorDraft.transport === "cli" ? (
+                      <>
+                        <label>
+                          <span>CLI 命令或绝对路径</span>
+                          <input
+                            value={connectorDraft.command ?? ""}
+                            onChange={(event) =>
+                              setConnectorDraft({
+                                ...connectorDraft,
+                                command: event.target.value,
+                              })
+                            }
+                          />
+                        </label>
+                        <label>
+                          <span>参数模板（每行一个参数）</span>
+                          <textarea
+                            rows={6}
+                            value={connectorDraft.argsTemplate.join("\n")}
+                            onChange={(event) =>
+                              setConnectorDraft({
+                                ...connectorDraft,
+                                argsTemplate: event.target.value.split("\n"),
+                              })
+                            }
+                            placeholder={"agent\n--message\n{prompt}\n--json"}
+                          />
+                        </label>
+                      </>
+                    ) : (
+                      <>
+                        <label>
+                          <span>Chat Completions Endpoint</span>
+                          <input
+                            value={connectorDraft.endpoint ?? ""}
+                            onChange={(event) =>
+                              setConnectorDraft({
+                                ...connectorDraft,
+                                endpoint: event.target.value,
+                              })
+                            }
+                          />
+                        </label>
+                        <div className="connector-form-grid">
+                          <label>
+                            <span>Model</span>
+                            <input
+                              value={connectorDraft.model ?? ""}
+                              onChange={(event) =>
+                                setConnectorDraft({
+                                  ...connectorDraft,
+                                  model: event.target.value,
+                                })
+                              }
+                            />
+                          </label>
+                          <label>
+                            <span>Keychain 引用</span>
+                            <input
+                              value={connectorDraft.credentialRef ?? ""}
+                              onChange={(event) =>
+                                setConnectorDraft({
+                                  ...connectorDraft,
+                                  credentialRef: event.target.value,
+                                })
+                              }
+                            />
+                          </label>
+                        </div>
+                        <label>
+                          <span>API Key（仅写入 macOS Keychain）</span>
+                          <input
+                            type="password"
+                            value={credentialSecret}
+                            onChange={(event) => setCredentialSecret(event.target.value)}
+                            placeholder="留空表示不修改"
+                          />
+                        </label>
+                      </>
+                    )}
+                    <label>
+                      <span>能力标签（逗号分隔）</span>
+                      <input
+                        value={connectorDraft.capabilities.join(", ")}
+                        onChange={(event) =>
+                          setConnectorDraft({
+                            ...connectorDraft,
+                            capabilities: event.target.value
+                              .split(",")
+                              .map((item) => item.trim())
+                              .filter(Boolean),
+                          })
+                        }
+                      />
+                    </label>
+                    <div className="connector-editor-actions">
+                      {!connectorDraft.builtin && connectorDraft.id && (
+                        <button
+                          className="danger-action"
+                          onClick={() => deleteConnectorConfig(connectorDraft)}
+                        >
+                          删除自定义连接器
+                        </button>
+                      )}
+                      <button
+                        className="secondary-action"
+                        onClick={() => toggleConnector(connectorDraft)}
+                      >
+                        {connectorDraft.enabled ? "停用" : "启用"}
+                      </button>
+                      <button
+                        className="primary-action"
+                        onClick={saveConnectorConfig}
+                        disabled={!connectorDraft.name.trim()}
+                      >
+                        保存并重新检测
+                      </button>
+                    </div>
+                  </>
+                ) : (
+                  <div className="connector-empty">
+                    选择一个预设进行配置，或新建 CLI / API / 网关连接器。
+                  </div>
+                )}
+              </div>
+            </div>
+          </section>
+        </div>
+      )}
+
+      {writebackTask && (
+        <div
+          className="modal-layer"
+          onMouseDown={() => {
+            setWritebackTask(undefined);
+            setWritebackPreview(undefined);
+          }}
+        >
+          <section
+            className="writeback-modal"
+            onMouseDown={(event) => event.stopPropagation()}
+          >
+            <button
+              className="modal-close"
+              onClick={() => setWritebackTask(undefined)}
+            >
+              <Icon name="close" />
+            </button>
+            <p className="eyebrow">OBSIDIAN WRITEBACK</p>
+            <h2>预览并批准写回</h2>
+            <p>默认标记为“未验证”。只有点击批准后才会写入，不覆盖已有文件。</p>
+            {!writebackPreview ? (
+              <>
+                <label>
+                  <span>Obsidian 内相对路径</span>
+                  <input
+                    value={writebackPath}
+                    onChange={(event) => setWritebackPath(event.target.value)}
+                  />
+                </label>
+                <pre>{writebackTask.output}</pre>
+                <div className="modal-actions">
+                  <button
+                    className="primary-action"
+                    onClick={() => createWriteback(writebackTask)}
+                    disabled={!writebackPath.trim()}
+                  >
+                    生成提案
+                  </button>
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="writeback-summary">
+                  <span>目标：{writebackPreview.targetPath}</span>
+                  <span>状态：{writebackPreview.evidenceStatus}</span>
+                  <span>
+                    已有文件：
+                    {writebackPreview.existingContent ? "存在" : "不存在"}
+                  </span>
+                </div>
+                <pre>{writebackPreview.content}</pre>
+                <div className="modal-actions">
+                  <button
+                    className="secondary-action"
+                    onClick={() => decideWriteback(writebackPreview, false)}
+                  >
+                    拒绝
+                  </button>
+                  <button
+                    className="primary-action"
+                    onClick={() => decideWriteback(writebackPreview, true)}
+                  >
+                    批准写入
+                  </button>
+                </div>
+              </>
+            )}
+          </section>
         </div>
       )}
     </div>

@@ -1,8 +1,8 @@
 {
   "name": "agent-hub-desktop",
   "private": true,
-  "version": "1.0.0",
-  "description": "Codex、Hermes 与 Claude Code 的本地桌面协作中枢",
+  "version": "1.1.0",
+  "description": "支持 CLI、API 与统管网关的本地多 Agent 协作中枢",
   "license": "SEE LICENSE IN LICENSE",
   "repository": {
     "type": "git",

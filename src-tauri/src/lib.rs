@@ -1,12 +1,14 @@
+mod connectors;
+mod router;
+mod writeback;
+
 use chrono::Utc;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use std::{
     collections::HashMap,
     io::Write,
     path::{Path, PathBuf},
-    process::Stdio,
     sync::Arc,
 };
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -17,22 +19,14 @@ use tokio::{
 };
 use uuid::Uuid;
 
+use connectors::{Connector, SaveConnectorInput, SaveCredentialInput};
+use router::{RoutePlan, RoutePreviewInput, RouteStage};
+use writeback::{CreateWritebackInput, WritebackProposal};
+
 #[derive(Clone)]
 struct AppState {
     db_path: PathBuf,
     running: Arc<Mutex<HashMap<String, u32>>>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct AgentProbe {
-    id: String,
-    name: String,
-    role: String,
-    color: String,
-    online: bool,
-    version: String,
-    binary: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -43,6 +37,8 @@ struct Workstream {
     cwd: String,
     status: String,
     created_at: String,
+    routing_mode: String,
+    route_reason: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -78,10 +74,11 @@ struct RunEvent {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Dashboard {
-    agents: Vec<AgentProbe>,
+    agents: Vec<Connector>,
     workstreams: Vec<Workstream>,
     tasks: Vec<Task>,
     events: Vec<RunEvent>,
+    writeback_proposals: Vec<WritebackProposal>,
     default_workspace: String,
 }
 
@@ -90,6 +87,17 @@ struct Dashboard {
 struct CreateWorkstreamInput {
     objective: String,
     cwd: Option<String>,
+    #[serde(default = "default_routing_mode")]
+    routing_mode: String,
+    #[serde(default)]
+    selected_connector_ids: Vec<String>,
+    #[serde(default)]
+    high_risk: bool,
+    stages: Option<Vec<RouteStage>>,
+}
+
+fn default_routing_mode() -> String {
+    "auto".to_string()
 }
 
 #[derive(Debug, Deserialize)]
@@ -129,7 +137,9 @@ fn init_db(path: &Path) -> Result<(), String> {
           objective TEXT NOT NULL,
           cwd TEXT NOT NULL,
           status TEXT NOT NULL,
-          created_at TEXT NOT NULL
+          created_at TEXT NOT NULL,
+          routing_mode TEXT NOT NULL DEFAULT 'auto',
+          route_reason TEXT NOT NULL DEFAULT ''
         );
         CREATE TABLE IF NOT EXISTS tasks (
           id TEXT PRIMARY KEY,
@@ -160,6 +170,20 @@ fn init_db(path: &Path) -> Result<(), String> {
         "#,
     )
     .map_err(|e| e.to_string())?;
+    ensure_column(
+        &conn,
+        "workstreams",
+        "routing_mode",
+        "TEXT NOT NULL DEFAULT 'auto'",
+    )?;
+    ensure_column(
+        &conn,
+        "workstreams",
+        "route_reason",
+        "TEXT NOT NULL DEFAULT ''",
+    )?;
+    connectors::init_schema(&conn)?;
+    writeback::init_schema(&conn)?;
     conn.execute(
         "UPDATE tasks
          SET status='failed',
@@ -169,6 +193,29 @@ fn init_db(path: &Path) -> Result<(), String> {
         [now()],
     )
     .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn ensure_column(
+    conn: &Connection,
+    table: &str,
+    column: &str,
+    definition: &str,
+) -> Result<(), String> {
+    let mut stmt = conn
+        .prepare(&format!("PRAGMA table_info({table})"))
+        .map_err(|e| e.to_string())?;
+    let columns = stmt
+        .query_map([], |row| row.get::<_, String>(1))
+        .map_err(|e| e.to_string())?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())?;
+    if !columns.iter().any(|item| item == column) {
+        conn.execute_batch(&format!(
+            "ALTER TABLE {table} ADD COLUMN {column} {definition}"
+        ))
+        .map_err(|e| e.to_string())?;
+    }
     Ok(())
 }
 
@@ -192,61 +239,10 @@ fn default_workspace(home: &Path) -> PathBuf {
     }
 }
 
-fn resolve_binary(agent: &str) -> Option<PathBuf> {
-    let binary_name = match agent {
-        "codex" => "codex",
-        "claude" => "claude",
-        "hermes" => "hermes",
-        _ => return None,
-    };
-    let mut directories = Vec::new();
-    if let Ok(home) = user_home() {
-        directories.push(home.join(".local/bin"));
-        directories.push(home.join(".npm-global/bin"));
-        directories.push(home.join(".cargo/bin"));
-    }
-    if let Some(path) = std::env::var_os("PATH") {
-        directories.extend(std::env::split_paths(&path));
-    }
-    directories.push(PathBuf::from("/opt/homebrew/bin"));
-    directories.push(PathBuf::from("/usr/local/bin"));
-    directories.push(PathBuf::from("/usr/bin"));
-    directories
-        .into_iter()
-        .map(|directory| directory.join(binary_name))
-        .find(|path| path.is_file())
-}
-
-async fn probe_agent(id: &str, name: &str, role: &str, color: &str) -> AgentProbe {
-    let binary = resolve_binary(id);
-    let version = if let Some(path) = &binary {
-        match Command::new(path).arg("--version").output().await {
-            Ok(output) => {
-                let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
-                let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-                let text = if stdout.is_empty() { stderr } else { stdout };
-                text.lines().next().unwrap_or("已安装").to_string()
-            }
-            Err(error) => format!("探测失败：{error}"),
-        }
-    } else {
-        "未找到 CLI".to_string()
-    };
-    AgentProbe {
-        id: id.to_string(),
-        name: name.to_string(),
-        role: role.to_string(),
-        color: color.to_string(),
-        online: binary.is_some(),
-        version,
-        binary: binary.map(|p| p.to_string_lossy().to_string()),
-    }
-}
-
 fn read_workstreams(conn: &Connection) -> Result<Vec<Workstream>, String> {
     let mut stmt = conn
         .prepare(
-            "SELECT id, objective, cwd, status, created_at
+            "SELECT id, objective, cwd, status, created_at, routing_mode, route_reason
              FROM workstreams ORDER BY created_at DESC",
         )
         .map_err(|e| e.to_string())?;
@@ -258,6 +254,8 @@ fn read_workstreams(conn: &Connection) -> Result<Vec<Workstream>, String> {
                 cwd: row.get(2)?,
                 status: row.get(3)?,
                 created_at: row.get(4)?,
+                routing_mode: row.get(5)?,
+                route_reason: row.get(6)?,
             })
         })
         .map_err(|e| e.to_string())?;
@@ -332,21 +330,70 @@ fn read_events(conn: &Connection) -> Result<Vec<RunEvent>, String> {
 
 #[tauri::command]
 async fn get_dashboard(state: State<'_, AppState>) -> Result<Dashboard, String> {
-    let (codex, hermes, claude) = tokio::join!(
-        probe_agent("codex", "Codex", "中枢 · 规划与验收", "#ff9f43"),
-        probe_agent("hermes", "Hermes", "资料 · 沉淀与自动化", "#35d0a0"),
-        probe_agent("claude", "Claude Code", "执行 · 长文与代码", "#b395ff")
-    );
     let conn = open_db(&state.db_path)?;
+    let records = connectors::read_records(&conn, false)?;
+    let mut agents = Vec::with_capacity(records.len());
+    for record in records {
+        agents.push(connectors::probe(record).await);
+    }
+    let root = user_home()?.join("Hermes-agent");
     Ok(Dashboard {
-        agents: vec![codex, hermes, claude],
+        agents,
         workstreams: read_workstreams(&conn)?,
         tasks: read_tasks(&conn, None)?,
         events: read_events(&conn)?,
+        writeback_proposals: writeback::read_all(&conn, &root)?,
         default_workspace: default_workspace(&user_home()?)
             .to_string_lossy()
             .to_string(),
     })
+}
+
+#[tauri::command]
+fn preview_route(
+    input: RoutePreviewInput,
+    state: State<'_, AppState>,
+) -> Result<RoutePlan, String> {
+    let conn = open_db(&state.db_path)?;
+    router::build_plan(&input, &connectors::read_records(&conn, true)?)
+}
+
+#[tauri::command]
+fn save_connector(input: SaveConnectorInput, state: State<'_, AppState>) -> Result<String, String> {
+    let conn = open_db(&state.db_path)?;
+    let id = connectors::save(&conn, input, &now())?;
+    connectors::validate_record(&connectors::load_record(&conn, &id)?)?;
+    Ok(id)
+}
+
+#[tauri::command]
+fn delete_connector(id: String, state: State<'_, AppState>) -> Result<(), String> {
+    connectors::remove(&open_db(&state.db_path)?, &id)
+}
+
+#[tauri::command]
+fn save_connector_credential(input: SaveCredentialInput) -> Result<(), String> {
+    connectors::save_credential(input)
+}
+
+#[tauri::command]
+fn create_writeback_proposal(
+    input: CreateWritebackInput,
+    state: State<'_, AppState>,
+) -> Result<WritebackProposal, String> {
+    let root = user_home()?.join("Hermes-agent");
+    writeback::create(&open_db(&state.db_path)?, &root, input)
+}
+
+#[tauri::command]
+fn apply_writeback(id: String, state: State<'_, AppState>) -> Result<String, String> {
+    let root = user_home()?.join("Hermes-agent");
+    writeback::apply(&open_db(&state.db_path)?, &root, &id)
+}
+
+#[tauri::command]
+fn reject_writeback(id: String, state: State<'_, AppState>) -> Result<(), String> {
+    writeback::reject(&open_db(&state.db_path)?, &id)
 }
 
 #[tauri::command]
@@ -395,43 +442,6 @@ fn validate_workspace_with_home(raw: Option<String>, home: &Path) -> Result<Stri
     Ok(canonical.to_string_lossy().to_string())
 }
 
-fn task_template(objective: &str) -> Vec<(&'static str, &'static str, String, Vec<usize>)> {
-    vec![
-        (
-            "codex",
-            "定义任务结构与验收标准",
-            format!(
-                "你是本任务的中枢架构师。围绕目标「{objective}」给出明确边界、任务结构、风险、验收标准和下一执行者需要知道的最小上下文。不要代替后续 Agent 完成主体工作。"
-            ),
-            vec![],
-        ),
-        (
-            "hermes",
-            "整理事实、资料与现有资产",
-            format!(
-                "围绕目标「{objective}」检查当前工作目录和 Obsidian 中已有资料，整理可验证事实、关键文件、已有规则、风险和资料缺口。默认只读，不发送消息、不发布、不删除。"
-            ),
-            vec![],
-        ),
-        (
-            "claude",
-            "完成主体执行",
-            format!(
-                "根据 Codex 的结构和 Hermes 的事实包，完成目标「{objective}」的主体执行。必须遵守给定验收标准，修改仅限工作目录，明确列出产物、验证结果和未完成项。"
-            ),
-            vec![0, 1],
-        ),
-        (
-            "codex",
-            "终审、验收与收口",
-            format!(
-                "作为中枢终审目标「{objective}」。核对前序产物、事实边界和验收标准；运行必要的只读或安全验证；给出通过/退回/阻塞结论、关键证据和 Obsidian 写回建议。"
-            ),
-            vec![2],
-        ),
-    ]
-}
-
 #[tauri::command]
 fn create_workstream(
     input: CreateWorkstreamInput,
@@ -458,33 +468,81 @@ fn create_workstream_in_db_with_home(
     }
     let cwd = validate_workspace_with_home(input.cwd, home)?;
     let conn = open_db(db_path)?;
+    let plan = if let Some(stages) = input.stages {
+        if stages.is_empty() {
+            return Err("自定义路由至少需要一个阶段".to_string());
+        }
+        let known = connectors::read_records(&conn, false)?;
+        for (position, stage) in stages.iter().enumerate() {
+            if !known
+                .iter()
+                .any(|item| item.id == stage.connector_id && item.enabled)
+            {
+                return Err(format!(
+                    "阶段 {} 使用了未启用或不存在的连接器",
+                    position + 1
+                ));
+            }
+            if stage
+                .dependencies
+                .iter()
+                .any(|dependency| *dependency >= position)
+            {
+                return Err("阶段依赖必须指向更早的阶段".to_string());
+            }
+        }
+        RoutePlan {
+            mode: input.routing_mode.clone(),
+            reason: "用户确认并编辑了路由阶段".to_string(),
+            stages,
+        }
+    } else {
+        router::build_plan(
+            &RoutePreviewInput {
+                objective: objective.to_string(),
+                mode: input.routing_mode.clone(),
+                selected_connector_ids: input.selected_connector_ids,
+                high_risk: input.high_risk,
+            },
+            &connectors::read_records(&conn, true)?,
+        )?
+    };
     let workstream = Workstream {
         id: Uuid::new_v4().to_string(),
         objective: objective.to_string(),
         cwd,
         status: "ready".to_string(),
         created_at: now(),
+        routing_mode: plan.mode,
+        route_reason: plan.reason,
     };
     conn.execute(
-        "INSERT INTO workstreams(id, objective, cwd, status, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5)",
+        "INSERT INTO workstreams(
+           id, objective, cwd, status, created_at, routing_mode, route_reason
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
         params![
             workstream.id,
             workstream.objective,
             workstream.cwd,
             workstream.status,
-            workstream.created_at
+            workstream.created_at,
+            workstream.routing_mode,
+            workstream.route_reason,
         ],
     )
     .map_err(|e| e.to_string())?;
 
-    let templates = task_template(objective);
-    let ids: Vec<String> = templates
+    let ids: Vec<String> = plan
+        .stages
         .iter()
         .map(|_| Uuid::new_v4().to_string())
         .collect();
-    for (position, (agent, title, instruction, deps)) in templates.iter().enumerate() {
-        let dependency_ids: Vec<String> = deps.iter().map(|index| ids[*index].clone()).collect();
+    for (position, stage) in plan.stages.iter().enumerate() {
+        let dependency_ids: Vec<String> = stage
+            .dependencies
+            .iter()
+            .map(|index| ids[*index].clone())
+            .collect();
         conn.execute(
             "INSERT INTO tasks(
                id, workstream_id, title, instruction, agent, status, position, dependencies_json
@@ -492,9 +550,9 @@ fn create_workstream_in_db_with_home(
             params![
                 ids[position],
                 workstream.id,
-                title,
-                instruction,
-                agent,
+                stage.title,
+                stage.instruction,
+                stage.connector_id,
                 position as i64,
                 serde_json::to_string(&dependency_ids).map_err(|e| e.to_string())?
             ],
@@ -515,6 +573,47 @@ fn load_task(conn: &Connection, task_id: &str) -> Result<Task, String> {
     .optional()
     .map_err(|e| e.to_string())?
     .ok_or_else(|| "任务不存在".to_string())
+}
+
+fn load_shared_rules() -> String {
+    let Ok(home) = user_home() else {
+        return "未能定位用户主目录；共享规则未加载。".to_string();
+    };
+    let core = home.join("Hermes-agent/00-Agent-Core");
+    let sources = [
+        ("共享规则", core.join("CORE_RULES.md")),
+        ("共享偏好", core.join("CORE_PREFERENCES.md")),
+        ("产品定位", core.join("产品定位文档.md")),
+        ("Agent 路由", core.join("Agent 路由总则.md")),
+        ("Fallback", core.join("Agent Fallback 机制.md")),
+        ("Obsidian 写入地图", core.join("Obsidian 写入地图.md")),
+    ];
+    let mut result = Vec::new();
+    let mut used = 0usize;
+    for (label, path) in sources {
+        let Ok(content) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        let remaining = 32_000usize.saturating_sub(used);
+        if remaining == 0 {
+            break;
+        }
+        let clipped = content
+            .chars()
+            .take(remaining.min(8_000))
+            .collect::<String>();
+        used += clipped.chars().count();
+        result.push(format!(
+            "## {label}\n来源：{}\n{}",
+            path.to_string_lossy(),
+            clipped
+        ));
+    }
+    if result.is_empty() {
+        "共享规则文件未找到；按任务包内安全边界执行。".to_string()
+    } else {
+        result.join("\n\n")
+    }
 }
 
 fn build_task_packet(conn: &Connection, task: &Task) -> Result<(String, String), String> {
@@ -587,8 +686,10 @@ fn build_task_packet(conn: &Connection, task: &Task) -> Result<(String, String),
             .collect::<String>();
         conversation = format!("…较早的对话已省略\n{tail}");
     }
+    let shared_rules = load_shared_rules();
     let prompt = format!(
         "你正在通过 AgentHub Desktop 执行一个结构化子任务。\n\n\
+         # 共享规则与事实源约束\n{}\n\n\
          # 总目标\n{}\n\n\
          # 当前子任务\n{}\n\n\
          # 工作目录\n{}\n\n\
@@ -598,6 +699,7 @@ fn build_task_packet(conn: &Connection, task: &Task) -> Result<(String, String),
          结合大象的最新消息继续完成当前子任务。若最新消息修改了方向，以最新消息为准。\
          执行过程中持续说明正在检查、修改或验证什么。结束时必须包含：状态、结果摘要、产物绝对路径、验证证据、未解决项、建议下一步。\
          不要对外发送、公开发布、删除文件、修改系统权限或输出任何凭据。",
+        shared_rules,
         workstream.0,
         task.instruction,
         workstream.1,
@@ -661,123 +763,6 @@ fn emit_event(
     let _ = app.emit("run-event", event);
 }
 
-fn normalized_line(agent: &str, line: &str) -> Option<(String, String)> {
-    if line.trim().is_empty() {
-        return None;
-    }
-    let Ok(value) = serde_json::from_str::<Value>(line) else {
-        return Some(("assistant.message".to_string(), line.to_string()));
-    };
-    match agent {
-        "codex" => {
-            let event_type = value.get("type").and_then(Value::as_str).unwrap_or("");
-            if event_type == "thread.started" {
-                return Some((
-                    "progress.reasoning".to_string(),
-                    "Codex 会话已建立".to_string(),
-                ));
-            }
-            if event_type == "turn.started" {
-                return Some((
-                    "progress.reasoning".to_string(),
-                    "Codex 开始处理".to_string(),
-                ));
-            }
-            let item_type = value
-                .pointer("/item/type")
-                .and_then(Value::as_str)
-                .unwrap_or("");
-            if item_type == "command_execution" {
-                let command = value
-                    .pointer("/item/command")
-                    .and_then(Value::as_str)
-                    .unwrap_or("正在执行命令");
-                return Some(("progress.command".to_string(), command.to_string()));
-            }
-            if item_type == "file_change" {
-                return Some((
-                    "progress.file".to_string(),
-                    "正在更新工作区文件".to_string(),
-                ));
-            }
-            if item_type == "mcp_tool_call" {
-                let tool = value
-                    .pointer("/item/tool")
-                    .or_else(|| value.pointer("/item/name"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("工具");
-                return Some(("progress.tool".to_string(), format!("正在调用 {tool}")));
-            }
-            if let Some(text) = value
-                .pointer("/item/text")
-                .or_else(|| value.pointer("/item/content/0/text"))
-                .and_then(Value::as_str)
-            {
-                let kind = if item_type == "reasoning" {
-                    "progress.reasoning"
-                } else {
-                    "assistant.message"
-                };
-                return Some((kind.to_string(), text.to_string()));
-            }
-            value
-                .get("message")
-                .and_then(Value::as_str)
-                .map(|message| ("assistant.message".to_string(), message.to_string()))
-        }
-        "claude" => {
-            if let Some(result) = value.get("result").and_then(Value::as_str) {
-                return Some(("assistant.message".to_string(), result.to_string()));
-            }
-            if let Some(tool) = value
-                .pointer("/message/content/0/name")
-                .and_then(Value::as_str)
-            {
-                return Some(("progress.tool".to_string(), format!("正在调用 {tool}")));
-            }
-            value
-                .pointer("/message/content/0/text")
-                .and_then(Value::as_str)
-                .map(|message| ("assistant.message".to_string(), message.to_string()))
-        }
-        _ => Some(("assistant.message".to_string(), line.to_string())),
-    }
-}
-
-fn build_command(agent: &str, binary: &Path, prompt: &str, cwd: &str) -> Command {
-    let mut command = Command::new(binary);
-    command.current_dir(cwd);
-    match agent {
-        "codex" => {
-            command
-                .arg("exec")
-                .arg("--json")
-                .arg("--skip-git-repo-check")
-                .arg("-s")
-                .arg("workspace-write")
-                .arg("-C")
-                .arg(cwd)
-                .arg(prompt);
-        }
-        "claude" => {
-            command
-                .arg("-p")
-                .arg("--output-format")
-                .arg("stream-json")
-                .arg("--verbose")
-                .arg("--permission-mode")
-                .arg("acceptEdits")
-                .arg(prompt);
-        }
-        "hermes" => {
-            command.arg("-z").arg(prompt);
-        }
-        _ => {}
-    }
-    command.stdout(Stdio::piped()).stderr(Stdio::piped());
-    command
-}
-
 async fn execute_run(
     app: AppHandle,
     db_path: PathBuf,
@@ -787,8 +772,23 @@ async fn execute_run(
     prompt: String,
     cwd: String,
 ) {
-    let Some(binary) = resolve_binary(&task.agent) else {
-        let message = format!("未找到 {} CLI", task.agent);
+    let record =
+        match open_db(&db_path).and_then(|conn| connectors::load_record(&conn, &task.agent)) {
+            Ok(record) => record,
+            Err(message) => {
+                emit_event(
+                    &app,
+                    &db_path,
+                    &task.id,
+                    &run_id,
+                    &task.agent,
+                    "run.failed",
+                    &message,
+                );
+                return;
+            }
+        };
+    if let Err(message) = connectors::validate_record(&record) {
         emit_event(
             &app,
             &db_path,
@@ -798,16 +798,113 @@ async fn execute_run(
             "run.failed",
             &message,
         );
-        if let Ok(conn) = open_db(&db_path) {
-            let _ = conn.execute(
-                "UPDATE tasks SET status='failed', error=?1 WHERE id=?2",
-                params![message, task.id],
-            );
+        return;
+    }
+
+    emit_event(
+        &app,
+        &db_path,
+        &task.id,
+        &run_id,
+        &task.agent,
+        "run.started",
+        format!("{} 已启动", task.title),
+    );
+
+    if matches!(record.transport.as_str(), "openai_chat" | "gateway") {
+        emit_event(
+            &app,
+            &db_path,
+            &task.id,
+            &run_id,
+            &task.agent,
+            "progress.tool",
+            format!(
+                "正在请求 {} · {}",
+                record.name,
+                record.model.as_deref().unwrap_or("未指定模型")
+            ),
+        );
+        let result = connectors::run_api(&record, &prompt).await;
+        let current = open_db(&db_path).and_then(|conn| load_task(&conn, &task.id));
+        let stale = current
+            .map(|item| {
+                item.status == "cancelled" || item.run_id.as_deref() != Some(run_id.as_str())
+            })
+            .unwrap_or(true);
+        if stale {
+            return;
+        }
+        match result {
+            Ok(output) => {
+                emit_event(
+                    &app,
+                    &db_path,
+                    &task.id,
+                    &run_id,
+                    &task.agent,
+                    "assistant.message",
+                    &output,
+                );
+                if let Ok(conn) = open_db(&db_path) {
+                    let _ = conn.execute(
+                        "UPDATE tasks SET status='completed',output=?1,error=NULL,completed_at=?2
+                         WHERE id=?3",
+                        params![output, now(), task.id],
+                    );
+                }
+                emit_event(
+                    &app,
+                    &db_path,
+                    &task.id,
+                    &run_id,
+                    &task.agent,
+                    "run.completed",
+                    "任务完成",
+                );
+            }
+            Err(message) => {
+                if let Ok(conn) = open_db(&db_path) {
+                    let _ = conn.execute(
+                        "UPDATE tasks SET status='failed',error=?1,completed_at=?2 WHERE id=?3",
+                        params![message, now(), task.id],
+                    );
+                }
+                emit_event(
+                    &app,
+                    &db_path,
+                    &task.id,
+                    &run_id,
+                    &task.agent,
+                    "run.failed",
+                    message,
+                );
+            }
         }
         return;
-    };
+    }
 
-    let mut command = build_command(&task.agent, &binary, &prompt, &cwd);
+    let mut command = match connectors::build_cli_command(&record, &prompt, &cwd) {
+        Ok(command) => command,
+        Err(message) => {
+            if let Ok(conn) = open_db(&db_path) {
+                let _ = conn.execute(
+                    "UPDATE tasks SET status='failed',error=?1,completed_at=?2 WHERE id=?3",
+                    params![message, now(), task.id],
+                );
+            }
+            emit_event(
+                &app,
+                &db_path,
+                &task.id,
+                &run_id,
+                &task.agent,
+                "run.failed",
+                message,
+            );
+            return;
+        }
+    };
     let child_result = command.spawn();
     let mut child = match child_result {
         Ok(child) => child,
@@ -828,16 +925,6 @@ async fn execute_run(
     if let Some(pid) = child.id() {
         running.lock().await.insert(run_id.clone(), pid);
     }
-    emit_event(
-        &app,
-        &db_path,
-        &task.id,
-        &run_id,
-        &task.agent,
-        "run.started",
-        format!("{} 已启动", task.title),
-    );
-
     let stderr = child.stderr.take();
     let stdout = child.stdout.take();
     if let Some(stderr) = stderr {
@@ -866,7 +953,7 @@ async fn execute_run(
     if let Some(stdout) = stdout {
         let mut lines = BufReader::new(stdout).lines();
         while let Ok(Some(line)) = lines.next_line().await {
-            if let Some((kind, message)) = normalized_line(&task.agent, &line) {
+            if let Some((kind, message)) = connectors::normalized_line(&record.provider, &line) {
                 if !message.trim().is_empty() {
                     if kind == "assistant.message" {
                         collected.push(message.clone());
@@ -1162,11 +1249,18 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_dashboard,
             copy_text,
+            preview_route,
+            save_connector,
+            delete_connector,
+            save_connector_credential,
             create_workstream,
             start_task,
             send_message,
             cancel_run,
-            retry_task
+            retry_task,
+            create_writeback_proposal,
+            apply_writeback,
+            reject_writeback
         ])
         .run(tauri::generate_context!())
         .expect("AgentHub Desktop failed to start");
@@ -1177,18 +1271,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn task_template_forms_expected_dependency_graph() {
-        let tasks = task_template("测试目标");
-        assert_eq!(tasks.len(), 4);
-        assert_eq!(tasks[0].0, "codex");
-        assert_eq!(tasks[1].0, "hermes");
-        assert_eq!(tasks[2].0, "claude");
-        assert_eq!(tasks[2].3, vec![0, 1]);
-        assert_eq!(tasks[3].0, "codex");
-        assert_eq!(tasks[3].3, vec![2]);
-    }
-
-    #[test]
     fn initializes_sqlite_schema() {
         let path = std::env::temp_dir().join(format!("agenthub-{}.sqlite3", Uuid::new_v4()));
         init_db(&path).expect("schema should initialize");
@@ -1196,12 +1278,14 @@ mod tests {
         let count: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM sqlite_master
-                 WHERE type='table' AND name IN ('workstreams','tasks','events')",
+                 WHERE type='table' AND name IN (
+                   'workstreams','tasks','events','connectors','writeback_proposals'
+                 )",
                 [],
                 |row| row.get(0),
             )
             .unwrap();
-        assert_eq!(count, 3);
+        assert_eq!(count, 5);
         let _ = std::fs::remove_file(path);
     }
 
@@ -1209,13 +1293,13 @@ mod tests {
     fn extracts_codex_agent_message() {
         let line = r#"{"type":"item.completed","item":{"type":"agent_message","text":"完成了"}}"#;
         assert_eq!(
-            normalized_line("codex", line),
+            connectors::normalized_line("openai", line),
             Some(("assistant.message".to_string(), "完成了".to_string()))
         );
     }
 
     #[test]
-    fn creates_persisted_four_stage_workstream() {
+    fn creates_persisted_dynamic_workstream() {
         let path = std::env::temp_dir().join(format!("agenthub-{}.sqlite3", Uuid::new_v4()));
         let workspace = std::env::temp_dir().join(format!("agenthub-workspace-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&workspace).expect("workspace should initialize");
@@ -1225,17 +1309,19 @@ mod tests {
             CreateWorkstreamInput {
                 objective: "完成一个真实的协作任务".to_string(),
                 cwd: Some("~".to_string()),
+                routing_mode: "single".to_string(),
+                selected_connector_ids: vec!["codex".to_string()],
+                high_risk: false,
+                stages: None,
             },
             &workspace,
         )
         .expect("workstream should be created");
         let conn = open_db(&path).expect("db should open");
         let tasks = read_tasks(&conn, Some(&workstream.id)).expect("tasks should load");
-        assert_eq!(tasks.len(), 4);
+        assert_eq!(tasks.len(), 1);
         assert_eq!(tasks[0].agent, "codex");
-        assert_eq!(tasks[1].agent, "hermes");
-        assert_eq!(tasks[2].dependencies.len(), 2);
-        assert_eq!(tasks[3].agent, "codex");
+        assert_eq!(workstream.routing_mode, "single");
         let _ = std::fs::remove_file(path);
         let _ = std::fs::remove_dir_all(workspace);
     }
@@ -1251,6 +1337,10 @@ mod tests {
             CreateWorkstreamInput {
                 objective: "设计交互工作台".to_string(),
                 cwd: Some("~".to_string()),
+                routing_mode: "single".to_string(),
+                selected_connector_ids: vec!["codex".to_string()],
+                high_risk: false,
+                stages: None,
             },
             &workspace,
         )

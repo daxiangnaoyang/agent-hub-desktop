@@ -2,6 +2,35 @@
 
 本项目遵循语义化版本。日期使用 `YYYY-MM-DD`。
 
+## [1.1.0] - 2026-07-19
+
+### Added
+
+- 开放连接器中心，支持 CLI、OpenAI 兼容 API 和本地统管网关。
+- Codex、Hermes、Claude Code、OpenClaw、Kimi、智谱、自定义 API、CC Switch 内置预设。
+- 自动路由、单 Agent、多 Agent 三种任务模式与可解释、可编辑 DAG 预览。
+- 动态协作成员列表，不再把运行时限制为固定三个 Agent。
+- macOS Keychain API Key 托管，SQLite 只保存 credential reference。
+- Core Rules、偏好、路由、Fallback、Obsidian 写入地图的任务级自动注入。
+- Obsidian 写回提案、已有内容预览、人工批准与拒绝流程。
+
+### Changed
+
+- `tasks.agent` 兼容保留字段名，但语义升级为通用 connector id。
+- API 任务与 CLI 任务共享实时事件、人工介入、产物和历史记录。
+- 工作流保存路由模式与路由原因，历史任务可审计。
+
+### Security
+
+- API endpoint 默认要求 HTTPS，仅允许本机 `localhost` / `127.0.0.1` 使用 HTTP。
+- CLI 参数按数组直接传入进程，不通过 shell 拼接。
+- Obsidian 写回只接受根目录内相对路径，并禁止未确认覆盖。
+
+### Known limitations
+
+- API 连接器暂为非流式文本响应，不提供本地文件或工具调用。
+- Kimi、智谱和 CC Switch 需要用户自己的凭据或本地网关配置，本次未发起真实计费请求。
+
 ## [1.0.0] - 2026-07-19
 
 ### Added
@@ -30,3 +59,4 @@
 - 1.0 尚无进程外权限拦截器、自动更新和 Obsidian 写回审批。
 
 [1.0.0]: https://github.com/daxiangnaoyang/agent-hub-desktop/releases/tag/v1.0.0
+[1.1.0]: https://github.com/daxiangnaoyang/agent-hub-desktop/compare/v1.0.0...v1.1.0
