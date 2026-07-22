@@ -1,0 +1,32 @@
+{
+  "name": "@daxiangnaoyang/agent-central-brain",
+  "version": "1.1.0",
+  "description": "Machine-readable release metadata for 智能中枢-Agent Central Brain desktop app",
+  "type": "module",
+  "exports": "./index.js",
+  "files": [
+    "index.js",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "node test.mjs"
+  },
+  "license": "UNLICENSED",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/daxiangnaoyang/agent-hub-desktop.git",
+    "directory": "packages/release-metadata"
+  },
+  "homepage": "https://github.com/daxiangnaoyang/agent-hub-desktop/releases/tag/v1.1.0",
+  "bugs": {
+    "url": "https://github.com/daxiangnaoyang/agent-hub-desktop/issues"
+  },
+  "publishConfig": {
+    "registry": "https://npm.pkg.github.com",
+    "access": "public"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
