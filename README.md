@@ -63,11 +63,23 @@ CLI 参数模板支持 `{prompt}`、`{cwd}`、`{model}` 占位符，进程由智
 ### 直接下载
 
 1. 前往 [GitHub Releases](https://github.com/daxiangnaoyang/agent-hub-desktop/releases/latest)。
-2. 下载对应版本的 `AgentHub-Desktop_<版本>_aarch64.dmg` 和 `SHA256SUMS.txt`。
+2. 下载对应版本的 `Agent-Central-Brain_<版本>_aarch64.dmg` 和 `SHA256SUMS.txt`。
 3. 校验 SHA-256 后打开 DMG，将应用拖入“应用程序”。
 4. 首次启动建议在 Finder 中右键应用并选择“打开”。
 
 首版尚未使用 Apple Developer ID 签名和公证，Gatekeeper 可能提示开发者无法验证。完整处理方法见 [安装指南](docs/INSTALLATION.md)。
+
+### GitHub Packages
+
+GitHub Packages 提供机器可读的发行元数据包 `@daxiangnaoyang/agent-central-brain`，便于 GitHub Actions、站点和自动化脚本读取正式版本、DMG 下载地址与 SHA-256。
+
+它不是桌面安装包，也不是 JavaScript SDK。普通用户仍应从 [GitHub Releases](https://github.com/daxiangnaoyang/agent-hub-desktop/releases/latest) 下载 DMG。
+
+```bash
+npm install @daxiangnaoyang/agent-central-brain@1.1.0
+```
+
+GitHub Packages 的 npm 注册表需要认证与 `@daxiangnaoyang:registry=https://npm.pkg.github.com` scope 配置。完整说明见 [`packages/release-metadata/README.md`](packages/release-metadata/README.md)。
 
 ### 运行前提
 
