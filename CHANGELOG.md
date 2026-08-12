@@ -2,6 +2,13 @@
 
 本项目遵循语义化版本。日期使用 `YYYY-MM-DD`。
 
+## [Unreleased]
+
+### Changed
+
+- 将当前默认分支的许可证从保留所有权利调整为 OSI 批准的 MIT License，并同步 npm、Cargo、README 与贡献说明中的许可元数据。
+- 历史 `v1.1.0` 标签与已发布的 `1.1.0` GitHub Package 保持原始快照，不追溯改写。
+
 ## [1.1.0] - 2026-07-19
 
 ### Added
@@ -65,3 +72,4 @@
 
 [1.0.0]: https://github.com/daxiangnaoyang/agent-hub-desktop/releases/tag/v1.0.0
 [1.1.0]: https://github.com/daxiangnaoyang/agent-hub-desktop/compare/v1.0.0...v1.1.0
+[Unreleased]: https://github.com/daxiangnaoyang/agent-hub-desktop/compare/v1.1.0...HEAD
