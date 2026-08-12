@@ -1,5 +1,7 @@
 # 智能中枢-Agent Central Brain
 
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
 把任意 CLI Agent、OpenAI 兼容 API 与本地统管网关聚合进一个可实时参与的桌面工作台。
 
 智能中枢不是聊天窗口的拼接，而是一个面向真实任务的开放协作中枢。内置 Codex、Hermes、Claude Code、OpenClaw、Kimi、智谱、自定义 OpenAI API 与 CC Switch 预设；操作者可以决定单 Agent 独立完成、多 Agent 协同或由路由罗盘自动分工。
@@ -168,6 +170,8 @@ npm run tauri build
 - 增加 DAG 的增删阶段、拖拽依赖和可复用任务模板。
 - 增加签名公证、自动更新和 Intel macOS 构建。
 
-## 版权
+## 开源许可
 
-Copyright © 2026 大象AI共学。保留所有权利，详见 [LICENSE](LICENSE)。
+本项目采用 [MIT License](LICENSE) 开源。你可以使用、复制、修改、合并、发布和分发本项目，但必须保留原版权与许可声明。
+
+许可证变更不追溯改写历史标签或已经发布的包；`v1.1.0` 标签与 `1.1.0` GitHub Package 仍是切换前的历史快照。

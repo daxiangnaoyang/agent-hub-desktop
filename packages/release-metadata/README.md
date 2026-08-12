@@ -35,4 +35,5 @@ console.log(release.sha256);
 - 桌面安装包继续由 GitHub Release 分发。
 - 当前正式安装包仅支持 macOS Apple Silicon。
 - 当前安装包尚未使用 Apple Developer ID 签名和公证。
-- 本项目源码和编译发行物采用仓库 `LICENSE` 中的保留权利条款；发布 npm 元数据包不改变该许可边界。
+- 当前默认分支及后续发布采用 [MIT License](LICENSE)；使用、复制、修改或分发时须保留版权与许可声明。
+- 已发布的 `1.1.0` npm 包属于许可证切换前的历史快照，其注册表元数据不会被追溯改写。

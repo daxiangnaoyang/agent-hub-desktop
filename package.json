@@ -3,7 +3,7 @@
   "private": true,
   "version": "1.1.0",
   "description": "智能中枢-Agent Central Brain：支持 CLI、API 与统管网关的本地多 Agent 协作中枢",
-  "license": "SEE LICENSE IN LICENSE",
+  "license": "MIT",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/daxiangnaoyang/agent-hub-desktop.git"
